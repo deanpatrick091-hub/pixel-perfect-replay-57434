@@ -33,13 +33,19 @@ function Terminal() {
 
   useEffect(() => {
     if (!feed.workerUrl) return;
+    let cancelled = false;
     setLoaded("loading");
-    feed.loadMarket(marketId).then((m) => setLoaded(m ? "ok" : "missing"));
+    void feed.loadMarket(marketId).then((m) => {
+      if (!cancelled) setLoaded(m ? "ok" : "missing");
+    }).catch(() => {
+      if (!cancelled) setLoaded("loading");
+    });
+    return () => { cancelled = true; };
   }, [marketId, feed.workerUrl, feed]);
 
   const m = feed.markets.get(marketId);
-  if (feed.status === "setup") return <SetupState reason={feed.setupReason} />;
   if (!m) {
+    if (feed.status === "setup") return <SetupState reason={feed.setupReason} />;
     return (
       <div className="grid h-full place-items-center p-6 text-sm text-muted-foreground">
         {loaded === "missing" ? "This market isn't tracked by the live service (it may have been evicted or never observed)." : "Loading market…"}
@@ -83,6 +89,13 @@ function Terminal() {
         </div>
       </div>
 
+      {feed.status !== "connected" && (
+        <div role="status" className="border-b border-border bg-paper px-3 py-1.5 text-xs text-paper-foreground">
+          {feed.status === "setup" ? `Offline · ${feed.setupReason}` : feed.status === "stale" ? "Market feed is stale." : "Market feed reconnecting."}
+          {" "}Showing last received market data and available chart history. Paper orders paused until live data resumes.
+        </div>
+      )}
+
       {m.status === "migrated" && (
         <div className="flex items-center gap-2 border-b border-border bg-paper px-3 py-1.5 text-xs text-paper-foreground">
           This bonding curve completed and migrated. Its history stays here; new trading happens on the destination pool.
@@ -103,7 +116,7 @@ function Terminal() {
           <PriceChart marketId={m.id} quoteCcy={m.quoteCcy} tick={tape[0]?.receivedAt ?? 0} liveTrades={m.tradeFeed === "live"} headerPrice={m.priceQuote} headerAt={m.stateUpdatedAt} headerSource={m.quoteModel === "cpmm_reserves" ? "DEX Screener pool price" : "curve reserves"} />
         </div>
         <aside className={cn("scroll-thin overflow-y-auto border-border lg:row-span-2", mobileTab !== "trade" && "hidden lg:block")}>
-          <OrderTicket m={m} reference={feed.reference} />
+          <OrderTicket m={m} reference={feed.reference} feedConnected={feed.status === "connected"} />
         </aside>
         <div className={cn("flex min-h-0 flex-col border-border lg:border-r", mobileTab !== "tape" && "hidden lg:flex")}>
           <div className="flex items-center gap-2 border-b border-border px-2 py-1 text-xs">

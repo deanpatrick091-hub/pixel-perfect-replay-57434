@@ -1,4 +1,5 @@
 # Roadmap
+- [x] Preserve known-market chart through feed outages; verified offline order gating and real 1s/1m desktop/mobile charts without release (websocket delivery from localhost remains CORS-limited).
 - [x] Phase 1: design, database + order engine, worker (launches/migrations/swaps/candles), Discover, token terminal, market order ticket, portfolio, sign-in, coverage page
 - [ ] Deploy worker to an always-on host (blocked: previous Railway worker removed; user controls hosting/billing)
 - [ ] Funded PumpPortal API key for live swaps (waits on user)
