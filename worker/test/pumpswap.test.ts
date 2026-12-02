@@ -5,6 +5,7 @@ import { Keypair, PublicKey } from "@solana/web3.js";
 import { PUMPSWAP_PROGRAM, WSOL, SWAP_AUTHORITY, verifyPoolAccount, extractPumpSwapSwaps } from "../src/history/pumpSwapEvents.ts";
 import { createHistoryService, checkSupport, MAX_PENDING } from "../src/history/service.ts";
 import { RpcLimited } from "../src/history/rpc.ts";
+import { runRangeBackfill, RangeCheckpointMismatch, type RangeCheckpoint } from "../src/history/rangeBackfill.ts";
 import { market } from "./helpers.ts";
 import { marketId } from "../src/store.ts";
 
@@ -275,4 +276,67 @@ test("saturation eviction removes orphaned provisional bars and cold pools canno
   const snap = svc.history(m, m.id, 1);
   assert.equal(snap.provisionalSwaps, 0); assert.equal(snap.live.logExpired, 1);
   assert.equal(snap.pendingTransactions, MAX_PENDING); assert.equal(snap.droppedTransactions, 1);
+});
+
+// ---- explicit-range resumable backfill ----
+function rangeRpc(rows: { signature: string; slot: number; err: unknown; blockTime: number }[], txs: Record<string, any>, opts: { limitAfter?: number; acct?: any } = {}) {
+  const calls: string[] = []; let txCalls = 0;
+  const rpc = async (method: string, params: any[]): Promise<any> => {
+    calls.push(method);
+    if (method === "getAccountInfo") return { value: opts.acct ?? account };
+    if (method === "getSignaturesForAddress") {
+      const before = params[1].before; const i = before ? rows.findIndex((r) => r.signature === before) + 1 : 0;
+      return rows.slice(i, i + params[1].limit);
+    }
+    if (method === "getTransaction") { if (opts.limitAfter != null && txCalls >= opts.limitAfter) throw new RpcLimited(429, 0); txCalls++; return txs[params[0]] ?? null; }
+    throw new Error(method);
+  };
+  return { rpc: rpc as any, calls };
+}
+const mem = () => { let c: RangeCheckpoint | null = null; return { load: async () => (c ? JSON.parse(JSON.stringify(c)) : null), save: async (x: RangeCheckpoint) => { c = JSON.parse(JSON.stringify(x)); }, get: () => c }; };
+// newest first: one row newer than range, four in range (one failed), one older that ends enumeration
+const T0 = 1_796_249_100;
+const rows = [
+  { signature: "new", slot: 60, err: null, blockTime: T0 + 100 },
+  { signature: "a", slot: 50, err: null, blockTime: T0 + 40 },
+  { signature: "b", slot: 40, err: null, blockTime: T0 + 30 },
+  { signature: "f", slot: 35, err: { x: 1 }, blockTime: T0 + 25 },
+  { signature: "c", slot: 30, err: null, blockTime: T0 + 20 },
+  { signature: "old", slot: 10, err: null, blockTime: T0 - 100 },
+];
+const txs = { a: { ...swapTx(true, T0 + 40), slot: 50 }, b: { ...swapTx(false, T0 + 30), slot: 40 }, c: { ...swapTx(true, T0 + 20), slot: 30 } };
+const range = { pool: pool.address, mint, startTs: T0, endTs: T0 + 41 };
+
+test("range dry run enumerates exact in-range signatures without fetching transactions", async () => {
+  const { rpc, calls } = rangeRpc(rows, txs); const s = mem();
+  const r = await runRangeBackfill({ ...range, dryRun: true }, { rpc, ...s });
+  assert.equal(calls.includes("getTransaction"), false);
+  assert.deepEqual(r.signatures, { enumerated: 4, failedTx: 1, pending: 3, decodedWithSwaps: 0, noPoolEvents: 0, unresolved: 0 });
+  assert.equal(r.enumeration.newerThanRange, 1); assert.equal(r.enumeration.done, true);
+  assert.equal(r.complete, false); assert.equal(r.swaps, 0);
+});
+
+test("range backfill resumes after a rate limit, dedupes on rerun and is complete only when all resolved", async () => {
+  const s = mem();
+  const r1 = await runRangeBackfill(range, { rpc: rangeRpc(rows, txs, { limitAfter: 1 }).rpc, ...s });
+  assert.equal(r1.stoppedBy, "rate_limited"); assert.equal(r1.swaps, 1); assert.equal(r1.signatures.pending, 2); assert.equal(r1.complete, false);
+  const r2 = await runRangeBackfill(range, { rpc: rangeRpc(rows, txs).rpc, ...s });
+  assert.equal(r2.fetchedThisRun, 2); assert.equal(r2.swaps, 3); assert.equal(r2.complete, true);
+  assert.deepEqual(r2.candles1s.map((c) => c.t), [T0 + 20, T0 + 30, T0 + 40]);
+  const r3 = await runRangeBackfill(range, { rpc: rangeRpc(rows, txs).rpc, ...s });
+  assert.equal(r3.fetchedThisRun, 0); assert.equal(r3.swaps, 3);
+});
+
+test("range backfill fails closed on wrong pool account or mismatched checkpoint; null txs end unresolved, never complete", async () => {
+  await assert.rejects(runRangeBackfill(range, { rpc: rangeRpc(rows, txs, { acct: { ...account, owner: key() } }).rpc, ...mem() }));
+  const s = mem(); await runRangeBackfill({ ...range, dryRun: true }, { rpc: rangeRpc(rows, txs).rpc, ...s });
+  await assert.rejects(runRangeBackfill({ ...range, endTs: range.endTs + 1 }, { rpc: rangeRpc(rows, txs).rpc, ...s }), RangeCheckpointMismatch);
+  const n = mem(); let r;
+  for (let i = 0; i < 6; i++) r = await runRangeBackfill(range, { rpc: rangeRpc(rows, {}).rpc, ...n });
+  assert.equal(r!.signatures.unresolved, 3); assert.equal(r!.swaps, 0); assert.equal(r!.complete, false);
+});
+
+test("range bound truncation is reported, never complete", async () => {
+  const r = await runRangeBackfill({ ...range, maxSignatures: 2 }, { rpc: rangeRpc(rows, txs).rpc, ...mem() });
+  assert.equal(r.enumeration.truncated, true); assert.equal(r.signatures.enumerated, 2); assert.equal(r.complete, false);
 });

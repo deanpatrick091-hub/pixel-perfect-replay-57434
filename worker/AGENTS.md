@@ -1,0 +1,2 @@
+# worker
+- Explicit-range history recovery (`worker/src/history/rangeBackfill.ts`, CLI `worker/scripts/range-backfill.ts`) is read-only, uses its own low-rate RPC client at backfill priority, re-verifies the exact pool every run (fail closed), resumes from a JSON checkpoint bound to pool+mint+range, dedupes by signature:instruction, and reports complete only when enumeration passed the range start untruncated and no signature is pending/unresolved; it needs no schema and never feeds quotes or orders.

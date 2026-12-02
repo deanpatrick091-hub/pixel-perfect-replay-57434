@@ -12,3 +12,4 @@
 - [x] Discover offline/never/misconfigured status with Retry; chart volume pane, OHLCV readout, polished controls
 - [ ] Phase 2: limit orders, migration order handling, Explore, Bubbles, watchlist, settings
 - [ ] Phase 3: CoinGecko history, gap recovery, more adapters, full verification run
+- [x] Resumable explicit-range PumpSwap recovery CLI (worker/scripts/range-backfill.ts); full-window decode limited by free RPC (~1 tx/s)
