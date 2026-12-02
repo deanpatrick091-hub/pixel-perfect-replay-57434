@@ -1,4 +1,5 @@
 # Roadmap
+- [x] Narrow Shekel candidate: saturation-safe live hints, bounded reconciliation, truthful sparse/empty states and dojis; 80 site/72 worker tests, real local live history and desktop/mobile checks; limitations in shekel-candidate-verification.md; not deployed.
 - [x] Preserve known-market chart through feed outages; verified offline order gating and real 1s/1m desktop/mobile charts without release (websocket delivery from localhost remains CORS-limited).
 - [x] Phase 1: design, database + order engine, worker (launches/migrations/swaps/candles), Discover, token terminal, market order ticket, portfolio, sign-in, coverage page
 - [ ] Deploy worker to an always-on host (blocked: previous Railway worker removed; user controls hosting/billing)

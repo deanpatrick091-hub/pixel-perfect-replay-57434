@@ -129,7 +129,7 @@ function Terminal() {
                 <tr><th className="px-2 py-1 font-normal">Age</th><th className="font-normal">Side</th><th className="text-right font-normal">Price</th><th className="text-right font-normal">{m.symbol}</th><th className="text-right font-normal">{m.quoteCcy}</th><th className="px-2 text-right font-normal">Tx</th></tr>
               </thead>
               <tbody>
-                {tape.length === 0 && <tr><td colSpan={6} className="p-3 text-muted-foreground">{m.tradeFeed === "live" ? "Waiting for the next swap…" : "Live swaps unavailable for this market."}</td></tr>}
+                {tape.length === 0 && <tr><td colSpan={6} className="p-3 text-muted-foreground">{m.tradeFeed === "live" ? "Waiting for the next swap…" : "Trade tape unavailable · read-only chart history loads separately. Pool liquidity is not trade volume."}</td></tr>}
                 {tape.map((t) => (
                   <tr key={t.id} className="row-in border-b border-border/40">
                     <td className="num px-2 py-1 text-muted-foreground">{fmtAge(t.receivedAt)}</td>
@@ -161,7 +161,7 @@ function Stats({ m, u }: { m: MarketSummary; u: ReturnType<typeof marketUsd> }) 
       {cell("24h", <Delta v={s?.["24h"].changePct} />)}
       {cell("Mkt cap", fmtCompact(u.mcapUsd))}
       {cell("FDV", fmtCompact(u.fdvUsd))}
-      {cell("Liquidity", fmtCompact(u.liquidityUsd))}
+      {cell("Pool liquidity", fmtCompact(u.liquidityUsd))}
       {cell("Vol 1h", fmtCompact(u.volUsd("1h")))}
       {cell("B/S 1h", <><span className="text-up">{s?.["1h"].buys ?? 0}</span>/<span className="text-down">{s?.["1h"].sells ?? 0}</span></>)}
       {m.curveProgress != null && cell("Curve", `${(m.curveProgress * 100).toFixed(1)}%`)}

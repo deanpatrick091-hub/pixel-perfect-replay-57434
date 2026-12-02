@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import bs58 from "bs58";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { PUMPSWAP_PROGRAM, WSOL, SWAP_AUTHORITY, verifyPoolAccount, extractPumpSwapSwaps } from "../src/history/pumpSwapEvents.ts";
-import { createHistoryService, checkSupport } from "../src/history/service.ts";
+import { createHistoryService, checkSupport, MAX_PENDING } from "../src/history/service.ts";
 import { RpcLimited } from "../src/history/rpc.ts";
 import { market } from "./helpers.ts";
 import { marketId } from "../src/store.ts";
@@ -220,4 +220,59 @@ test("a live hint arriving during a long backlog decode is fetched next, not aft
   svcRef = svc;
   svc.history(m, m.id, 60); await svc._inflight(m.id);
   assert.equal(order[3], "LIVE", `live hint fetched 4th, got order ${order.slice(0, 6)}`);
+});
+
+function recentLogs(time: number) {
+  const ev = Buffer.alloc(394);
+  Buffer.from([62, 47, 55, 10, 165, 3, 220, 42]).copy(ev); ev.writeBigInt64LE(BigInt(time), 8);
+  ev.writeBigUInt64LE(1_000_000n, 16); ev.writeBigUInt64LE(1_000_000_000n, 64);
+  Buffer.from(bs58.decode(pool.address)).copy(ev, 120);
+  return [`Program ${PUMPSWAP_PROGRAM} invoke [1]`, "Program data: " + ev.toString("base64"), `Program ${PUMPSWAP_PROGRAM} success`];
+}
+
+test("saturated pending work admits exact-pool live logs, dedupes and reconciles without increasing budget", async () => {
+  let cooling = false, t = 1_000_000;
+  const fetched: string[] = [];
+  const svc = createHistoryService({ now: () => t, later: () => {}, coolingDown: () => cooling, rpc: async <T,>(method: string, params: unknown[]): Promise<T> => {
+    if (method === "getAccountInfo") return { value: account } as T;
+    if (method === "getSignaturesForAddress") return [{ signature: "A", slot: 1, err: null, blockTime: 1_700_000_000 }] as T;
+    fetched.push(String(params[0]));
+    return (params[0] === "A" ? swapTx(true) : params[0] === "NEW" ? swapTx(false, 1_700_000_070, 1_000_000_000n) : null) as T;
+  } });
+  svc.history(m, m.id, 1); await svc._inflight(m.id);
+  cooling = true;
+  for (let i = 0; i < MAX_PENDING; i++) svc.hint({ curve: pool.address, signature: `WAIT${i}`, slot: i + 2, receivedAt: t });
+  const h = { curve: pool.address, signature: "NEW", slot: MAX_PENDING + 5, receivedAt: t, logs: recentLogs(1_700_000_070) };
+  svc.hint(h); svc.hint(h);
+  let snap = svc.history(m, m.id, 1);
+  assert.equal(snap.pendingTransactions, MAX_PENDING);
+  assert.equal(snap.provisionalSwaps, 1); assert.equal(snap.swaps, 2);
+  assert.equal(snap.droppedTransactions, 1); assert.equal(snap.coverage, "in_progress");
+  assert.deepEqual(snap.candles.map((c) => c.t), [1_700_000_000, 1_700_000_070]);
+  assert.deepEqual(fetched, ["A"], "cooldown never bypassed even for live logs");
+  cooling = false; t += 6000;
+  svc.history(m, m.id, 1); await svc._inflight(m.id);
+  snap = svc.history(m, m.id, 1);
+  assert.equal(fetched[1], "NEW", "newest live transaction reconciles first");
+  assert.equal(snap.provisionalSwaps, 0); assert.equal(snap.live.logConfirmed, 1); assert.equal(snap.swaps, 2);
+});
+
+test("saturation eviction removes orphaned provisional bars and cold pools cannot chart from logs", async () => {
+  let cooling = false, serveSeed = false;
+  const svc = createHistoryService({ later: () => {}, coolingDown: () => cooling, rpc: async <T,>(method: string): Promise<T> => {
+    if (method === "getAccountInfo") return { value: account } as T;
+    if (method === "getSignaturesForAddress") return (serveSeed ? [{ signature: "A", slot: 1, err: null, blockTime: 1_700_000_000 }] : []) as T;
+    return swapTx(true) as T;
+  } });
+  svc.history(m, m.id, 1); await svc._inflight(m.id); cooling = true;
+  svc.hint({ curve: pool.address, signature: "COLD", slot: 2, receivedAt: Date.now(), logs: recentLogs(1_700_000_070) });
+  assert.equal(svc.history(m, m.id, 1).swaps, 0, "account verification alone does not prove transaction vault decimals");
+  cooling = false; serveSeed = true;
+  svc.catchUp([pool.address]); await svc._inflight(m.id); cooling = true;
+  svc.hint({ curve: pool.address, signature: "PROV", slot: 3, receivedAt: Date.now(), logs: recentLogs(1_700_000_070) });
+  assert.equal(svc.history(m, m.id, 1).provisionalSwaps, 1);
+  for (let i = 0; i < MAX_PENDING; i++) svc.hint({ curve: pool.address, signature: `WAIT${i}`, slot: i + 4, receivedAt: Date.now() });
+  const snap = svc.history(m, m.id, 1);
+  assert.equal(snap.provisionalSwaps, 0); assert.equal(snap.live.logExpired, 1);
+  assert.equal(snap.pendingTransactions, MAX_PENDING); assert.equal(snap.droppedTransactions, 1);
 });

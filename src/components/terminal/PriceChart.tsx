@@ -8,6 +8,7 @@ import { INTERVALS } from "@/lib/market/candles";
 import { Button } from "@/components/ui/button";
 import { fmtPriceSig } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { createDojiPrimitive, flatPrice } from "@/lib/chart/doji";
 
 export const TIMEFRAMES = ["1s", "5s", "15s", "1m", "5m", "15m", "1h", "4h", "1D"] as const;
 
@@ -38,7 +39,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const el = useRef<HTMLDivElement>(null);
-  const api = useRef<{ chart: any; candles: any; buyVolume: any; sellVolume: any; up: string; down: string } | null>(null);
+  const api = useRef<{ chart: any; candles: any; buyVolume: any; sellVolume: any; up: string; down: string; dojis: ReturnType<typeof createDojiPrimitive> } | null>(null);
   const [tf, setTf] = useState<(typeof TIMEFRAMES)[number]>("1m");
   const [ready, setReady] = useState(false);
   const [chartError, setChartError] = useState(false);
@@ -87,9 +88,12 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       const up = cssVar("--up"), down = cssVar("--down");
       // Close >= open is bullish (green), close < open bearish (red); body, border and wick all follow.
       const candles = chart.addSeries(lc.CandlestickSeries, {
+        priceLineVisible: false,
         upColor: up, downColor: down, borderUpColor: up, borderDownColor: down, wickUpColor: up, wickDownColor: down,
         priceFormat: { type: "custom", formatter: (p: number) => fmtPriceSig(p, digits.current), minMove: 1e-12 },
       });
+      const dojis = createDojiPrimitive(up, down);
+      candles.attachPrimitive(dojis);
       chart.applyOptions({ layout: { panes: { separatorColor: border, separatorHoverColor: border + "66", enableResize: true } } });
       // Separate volume pane, all bars positive: full bar = total verified volume (sell colour), overlaid green part = verified buy volume.
       const volFmt = (v: number) => { const x = Math.abs(v); return x < 1e-9 ? "0" : x >= 1000 ? `${(x / 1000).toFixed(1)}K` : x >= 1 ? x.toFixed(2) : x.toPrecision(2); };
@@ -99,7 +103,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       chart.panes()[0]?.setStretchFactor(3);
       chart.panes()[1]?.setStretchFactor(1);
       chart.subscribeCrosshairMove((p: any) => setHover(typeof p?.time === "number" ? p.time : null));
-      api.current = { chart, candles, buyVolume, sellVolume, up, down };
+      api.current = { chart, candles, buyVolume, sellVolume, up, down, dojis };
       if (import.meta.env.DEV) (el.current as any).__chart = { chart, candles };
       setReady(true);
     }).catch(() => { if (!disposed) setChartError(true); });
@@ -174,6 +178,9 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     const a = api.current;
     if (!a) return;
     const rows = expanded.rows;
+    // An empty plot has no price axis or moving crosshair price ticks to mistake for trades.
+    a.chart.applyOptions({ rightPriceScale: { visible: list.length > 0 }, crosshair: { vertLine: { visible: list.length > 0 }, horzLine: { visible: list.length > 0 } } });
+    a.dojis.setRows(list);
     const prevReal = new Map<number, Candle | null>();
     { let last: Candle | null = null; for (const r of rows) if (isCandle(r)) { prevReal.set(r.t, last); last = r; } }
     const bar = (c: ChartRow) => {
@@ -237,7 +244,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       const wait = h.retryAt ? Math.max(0, Math.ceil((h.retryAt - now) / 1000)) : null;
       return { tone: "warn", text: `Free Solana RPC is rate limiting · retrying${wait ? ` in ${wait}s` : ""} · ${head}` };
     }
-    if (h.state === "unavailable") return { tone: "bad", text: `On-chain history request failed · retrying · ${head}`, retry: true };
+    if (h.state === "unavailable") return { tone: "bad", text: `${h.support?.status === "pool_verification_pending" ? h.support.detail : "On-chain history request failed"} · retrying · ${head}`, retry: true };
     if (h.state === "loading") return { tone: "ok", text: h.support?.detail ?? "Loading recent swaps from Solana…" };
     // Connection state and history coverage are separate facts: a connected live feed doesn't make loaded history complete.
     const mode = streaming ? "Live feed connected" : h.live?.state === "reconnecting" || h.live?.state === "subscribing" ? "Connecting live feed · polling" : "Polling (no live feed)";
@@ -283,20 +290,21 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     const cmp = headerComparison(list, headerPrice, headerAt);
     if (cmp) out.push(`Same-unit check (${quoteCcy} per token): page header ${fmtPriceSig(cmp.header, 4)} (${headerSource ?? "pool state"}, ${cmp.headerAtMs ? `fetched ${clock(cmp.headerAtMs)}` : "time unknown"}) vs last ${h.provisionalSwaps ? "charted" : "verified"} swap close ${fmtPriceSig(cmp.close, 4)} (${clock(cmp.closeT * 1000)}): ${cmp.pct >= 0 ? "+" : ""}${cmp.pct.toFixed(2)}%. Different sources and moments, so small differences are expected; the header's USD price is its ${quoteCcy} price × the SOL/USD reference.`);
     out.push(`Prices are SOL per token from verified swaps${h.provisionalSwaps ? " plus unverified log-decoded swaps awaiting their transaction check" : ""}. Market cap / USD view is not offered: it would need a verified historical SOL/USD rate for every candle, which this chart doesn't have.`);
-    out.push("Each candle aggregates verified swaps in its interval. Blank slots have no invented OHLC or volume. Volume bars are positive: bar height is total verified volume, the green part is buy volume and the red remainder is sell volume, from verified swap direction, not candle colour. Missing coverage is not proof an interval had no swaps.");
+    out.push("Each candle aggregates loaded swaps in its interval; log-decoded swaps remain provisional until their transaction check. Blank slots have no invented OHLC or volume. Volume bars are positive: bar height is total loaded volume, the green part is buy volume and the red remainder is sell volume, from event direction, not candle colour. Missing coverage is not proof an interval had no swaps.");
     return out;
   })();
 
   const emptyMsg = (() => {
     if (chartError || list.length) return null;
     if (useLive) return live ? <>No swaps observed for this market yet.<br />{live.note}</> : null;
-    if (!h) return null;
+    if (!h) return <>No chart trades loaded yet · requesting on-chain history.</>;
     if (historyOff) return <>{h.error}</>;
     if (h.state === "empty") return <>No successful swaps found in this market's recent transactions.</>;
     if (h.state === "rate_limited") return <>Waiting for the free Solana RPC to allow more requests…</>;
     if (h.state === "unavailable") return <>On-chain history couldn't be loaded yet. Retrying automatically.</>;
     if (h.state === "partial" && !(h.pendingTransactions ?? 0)) return <>No verified swaps decoded yet — some transactions couldn't be loaded or verified, so this isn't proof the market had none.</>;
-    return <>Loading recent swaps…</>;
+    if (h.support?.status === "pool_verification_pending") return <>{h.support.detail}</>;
+    return <>No chart trades decoded yet · {h.pendingTransactions ?? 0} transactions awaiting checks.<br />Incomplete history is not proof of no trading.</>;
   })();
 
   const dot = { live: "bg-up", ok: "bg-muted-foreground", warn: "bg-warn", bad: "bg-down" }[status.tone];
@@ -330,7 +338,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
         )}
       </div>
       <div className="num hidden flex-wrap gap-x-3 border-b border-border px-2 py-1 text-[11px] sm:flex" aria-label="Verified swap volume">
-        <span className="text-muted-foreground">Volume · available history</span>
+        <span className="text-muted-foreground">Volume · loaded history{h?.provisionalSwaps ? " (includes provisional)" : ""}</span>
         {pressure ? <><span className="text-up">Buy {pressure.buy.toFixed(3)} {quoteCcy}</span><span className="text-down">Sell {pressure.sell.toFixed(3)} {quoteCcy}</span><span className="text-muted-foreground">Buy {((pressure.buy / (pressure.buy + pressure.sell)) * 100).toFixed(1)}%</span></> : <span className="text-muted-foreground">Buy/sell volume unavailable</span>}
         {gapMode === "compact" && expanded.gaps > 0 && <span className="text-warn">{expanded.gaps} {complete ? "quiet" : "no-loaded-swap"} intervals compressed</span>}
         {expanded.omitted > 0 && <span className="text-warn">Older time gaps compressed</span>}
@@ -343,6 +351,11 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       <div className="relative min-h-[260px] flex-1">
         <div ref={el} className="absolute inset-0" />
         {legend && <Legend t={legend.t} c={legend.c} prev={legend.prev} tf={tf} quoteCcy={quoteCcy} sig={precision.sig} complete={complete} />}
+        {list.length > 0 && (!complete || list.some((c) => flatPrice(c) != null)) && (
+          <span className="pointer-events-none absolute bottom-8 left-2 z-10 bg-background/80 px-1 text-[10px] text-muted-foreground">
+            {list.filter((c) => flatPrice(c) != null).length}/{list.length} bars at one price · {complete ? "loaded trades" : "partial history"}{h?.provisionalSwaps ? ` · ${h.provisionalSwaps} provisional` : ""}
+          </span>
+        )}
         {gapMode === "compact" && expanded.gaps > 0 && (
           <span className="num pointer-events-none absolute left-2 top-11 z-10 rounded bg-background/70 px-1 text-[10px] text-warn sm:hidden">gaps compressed</span>
         )}
