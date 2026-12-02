@@ -4,7 +4,7 @@ import bs58 from "bs58";
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { PUMPSWAP_PROGRAM, WSOL, SWAP_AUTHORITY, verifyPoolAccount, extractPumpSwapSwaps } from "../src/history/pumpSwapEvents.ts";
 import { createHistoryService, checkSupport, MAX_PENDING } from "../src/history/service.ts";
-import { RpcLimited } from "../src/history/rpc.ts";
+import { RpcLimited, RpcError } from "../src/history/rpc.ts";
 import { runRangeBackfill, RangeCheckpointMismatch, type RangeCheckpoint } from "../src/history/rangeBackfill.ts";
 import { market } from "./helpers.ts";
 import { marketId } from "../src/store.ts";
@@ -311,7 +311,7 @@ test("range dry run enumerates exact in-range signatures without fetching transa
   const { rpc, calls } = rangeRpc(rows, txs); const s = mem();
   const r = await runRangeBackfill({ ...range, dryRun: true }, { rpc, ...s });
   assert.equal(calls.includes("getTransaction"), false);
-  assert.deepEqual(r.signatures, { enumerated: 4, failedTx: 1, pending: 3, decodedWithSwaps: 0, noPoolEvents: 0, unresolved: 0 });
+  assert.deepEqual(r.signatures, { enumerated: 4, failedTx: 1, pending: 3, decodedWithSwaps: 0, noPoolEvents: 0, unresolved: 0, rejected: 0, outOfRange: 0, missingBlockTime: 0 });
   assert.equal(r.enumeration.newerThanRange, 1); assert.equal(r.enumeration.done, true);
   assert.equal(r.complete, false); assert.equal(r.swaps, 0);
 });
@@ -321,7 +321,8 @@ test("range backfill resumes after a rate limit, dedupes on rerun and is complet
   const r1 = await runRangeBackfill(range, { rpc: rangeRpc(rows, txs, { limitAfter: 1 }).rpc, ...s });
   assert.equal(r1.stoppedBy, "rate_limited"); assert.equal(r1.swaps, 1); assert.equal(r1.signatures.pending, 2); assert.equal(r1.complete, false);
   const r2 = await runRangeBackfill(range, { rpc: rangeRpc(rows, txs).rpc, ...s });
-  assert.equal(r2.fetchedThisRun, 2); assert.equal(r2.swaps, 3); assert.equal(r2.complete, true);
+  assert.equal(r2.fetchedThisRun, 2); assert.equal(r2.swaps, 3); assert.equal(r2.enumerationComplete, true);
+  assert.equal(r2.complete, false, "address listing alone does not prove actual slot coverage");
   assert.deepEqual(r2.candles1s.map((c) => c.t), [T0 + 20, T0 + 30, T0 + 40]);
   const r3 = await runRangeBackfill(range, { rpc: rangeRpc(rows, txs).rpc, ...s });
   assert.equal(r3.fetchedThisRun, 0); assert.equal(r3.swaps, 3);
@@ -333,10 +334,112 @@ test("range backfill fails closed on wrong pool account or mismatched checkpoint
   await assert.rejects(runRangeBackfill({ ...range, endTs: range.endTs + 1 }, { rpc: rangeRpc(rows, txs).rpc, ...s }), RangeCheckpointMismatch);
   const n = mem(); let r;
   for (let i = 0; i < 6; i++) r = await runRangeBackfill(range, { rpc: rangeRpc(rows, {}).rpc, ...n });
-  assert.equal(r!.signatures.unresolved, 3); assert.equal(r!.swaps, 0); assert.equal(r!.complete, false);
+  assert.equal(r?.signatures.unresolved, 3); assert.equal(r?.swaps, 0); assert.equal(r?.complete, false);
 });
 
 test("range bound truncation is reported, never complete", async () => {
   const r = await runRangeBackfill({ ...range, maxSignatures: 2 }, { rpc: rangeRpc(rows, txs).rpc, ...mem() });
   assert.equal(r.enumeration.truncated, true); assert.equal(r.signatures.enumerated, 2); assert.equal(r.complete, false);
+});
+
+test("arbitrary before cursor cannot prove upper boundary, even when listing passes the lower boundary", async () => {
+  const r = await runRangeBackfill({ ...range, beforeSignature: "a" }, { rpc: rangeRpc(rows, txs).rpc, ...mem() });
+  assert.equal(r.enumeration.upperVerified, false); assert.equal(r.enumerationComplete, false);
+  assert.ok(r.incompleteReasons.includes("upper_boundary_unverified"));
+});
+
+test("short and empty provider pages never prove the lower range boundary", async () => {
+  for (const rs of [[], rows.slice(0, -1)]) {
+    const r = await runRangeBackfill(range, { rpc: rangeRpc(rs, txs).rpc, ...mem() });
+    assert.equal(r.enumeration.historyEnded, true); assert.equal(r.enumeration.olderSeen, false);
+    assert.equal(r.enumerationComplete, false); assert.equal(r.complete, false);
+  }
+});
+
+test("signature cap retains unconsumed row and resumes with larger cap, never stuck done", async () => {
+  const s = mem(); const r = await runRangeBackfill({ ...range, maxSignatures: 2 }, { rpc: rangeRpc(rows, txs).rpc, ...s });
+  assert.equal(r.stoppedBy, "signature_cap"); assert.equal(r.enumeration.before, "b"); assert.equal(r.enumeration.done, false);
+  const held = await runRangeBackfill({ ...range, maxSignatures: 2 }, { rpc: rangeRpc(rows, txs).rpc, ...s });
+  assert.equal(held.stoppedBy, "signature_cap"); assert.equal(held.enumeration.before, "b"); assert.equal(held.enumeration.done, false);
+  const resumed = await runRangeBackfill({ ...range, maxSignatures: 10 }, { rpc: rangeRpc(rows, txs).rpc, ...s });
+  assert.equal(resumed.signatures.enumerated, 4); assert.equal(resumed.swaps, 3); assert.equal(resumed.enumeration.truncated, false);
+});
+
+test("missing transaction time, missing listing time on failed tx, and rejected events remain incomplete", async () => {
+  const missing = { ...txs.a, blockTime: null };
+  const bad = swapTx(true, T0 + 40); bad.slot = 50; bad.meta.postTokenBalances[0].uiTokenAmount.decimals = 9;
+  for (const t of [missing, bad]) {
+    const r = await runRangeBackfill(range, { rpc: rangeRpc(rows, { ...txs, a: t }).rpc, ...mem() });
+    assert.equal(r.complete, false); assert.ok(r.signatures.unresolved + r.signatures.rejected > 0);
+  }
+  const rpc = rangeRpc([{ signature: "f", slot: 35, err: {}, blockTime: null } as any, rows[5]], { f: { ...swapTx(true), slot: 35, blockTime: null, meta: { err: {} } } }).rpc;
+  const r = await runRangeBackfill(range, { rpc, ...mem() });
+  assert.equal(r.signatures.failedTx, 0); assert.equal(r.signatures.unresolved, 1); assert.equal(r.signatures.missingBlockTime, 1);
+});
+
+test("invalid count arguments fail before RPC or checkpoint work", async () => {
+  for (const k of ["maxPages", "maxTx", "maxSignatures", "checkpointEvery", "maxBlocks"]) for (const n of [0, -1, 1.5, NaN, Infinity]) {
+    const h = rangeRpc(rows, txs);
+    await assert.rejects(runRangeBackfill({ ...range, [k]: n }, { rpc: h.rpc, ...mem() }), /positive safe integer/);
+    assert.equal(h.calls.length, 0);
+  }
+});
+
+const slotRange = { ...range, startSlot: 20, endSlot: 24 };
+function blockRpc(change?: (slot: number, b: any) => any) {
+  return async (method: string, p: any[]): Promise<any> => {
+    if (method === "getAccountInfo") return { value: account };
+    if (method !== "getBlock") throw new Error("slot audit never depends on address-listing completeness");
+    const slot = p[0]; const time = slot === 20 ? T0 - 1 : slot === 24 ? T0 + 42 : T0 + slot;
+    const t = swapTx(slot % 2 === 0, time); const tx = { ...t, transaction: { ...t.transaction, signatures: [`B${slot}`] } };
+    const b = { blockTime: time, transactions: [tx] };
+    return change ? change(slot, b) : b;
+  };
+}
+
+test("finalized numeric-slot audit resumes bounded rounds, dedupes and establishes complete coverage", async () => {
+  const s = mem(); const rpc = blockRpc();
+  const a = await runRangeBackfill({ ...slotRange, maxBlocks: 2 }, { rpc, ...s });
+  assert.equal(a.stoppedBy, "block_budget"); assert.equal(a.slotCoverage?.checked, 2); assert.equal(a.complete, false);
+  assert.deepEqual(a.incompleteReasons, ["finalized_slot_coverage_not_verified"], "slot progress must not report unrelated address-listing boundaries");
+  const b = await runRangeBackfill({ ...slotRange, maxBlocks: 5 }, { rpc, ...s });
+  assert.equal(b.complete, true); assert.equal(b.swaps, 3); assert.equal(b.slotCoverage?.checked, 5);
+  const c = await runRangeBackfill(slotRange, { rpc, ...s }); assert.equal(c.swaps, 3); assert.equal(c.slotCoverage?.checked, 5);
+  assert.deepEqual(c.candles1s.map(x => x.t), [T0 + 21, T0 + 22, T0 + 23]);
+});
+
+test("block audit cap resumes the exact transaction offset without dropping swaps", async () => {
+  const s = mem(), rpc = blockRpc();
+  const a = await runRangeBackfill({ ...slotRange, maxSignatures: 1 }, { rpc, ...s });
+  assert.equal(a.slotCoverage?.nextSlot, 22); assert.equal(a.slotCoverage?.transactionOffset, 0); assert.equal(a.complete, false);
+  const b = await runRangeBackfill({ ...slotRange, maxSignatures: 10 }, { rpc, ...s }); assert.equal(b.swaps, 3); assert.equal(b.complete, true);
+});
+
+test("history-limited, skipped-or-unavailable and missing-time slots never mean complete; boundaries fail closed", async () => {
+  for (const code of [-32007, -32009]) {
+    const s = mem(); const r = await runRangeBackfill(slotRange, { rpc: blockRpc((slot, b) => { if (slot === 22) throw new RpcError(code, "skipped or missing due to ledger jump"); return b; }), ...s });
+    assert.equal(r.stoppedBy, "slot_unavailable"); assert.equal(r.complete, false); assert.equal(r.slotCoverage?.nextSlot, 22);
+    const resumed = await runRangeBackfill(slotRange, { rpc: blockRpc(), ...s }); assert.equal(resumed.complete, true);
+  }
+  const r = await runRangeBackfill(slotRange, { rpc: blockRpc((slot, b) => slot === 22 ? { ...b, blockTime: null } : b), ...mem() });
+  assert.equal(r.complete, false); assert.equal(r.stoppedBy, "slot_unavailable");
+  const lookup = await runRangeBackfill(slotRange, { rpc: blockRpc((slot, b) => {
+    if (slot === 22) b.transactions[0].transaction.message.addressTableLookups = [{ accountKey: key() }];
+    return b;
+  }), ...mem() });
+  assert.equal(lookup.complete, false); assert.equal(lookup.stoppedBy, "slot_unavailable");
+  assert.equal(lookup.slotCoverage?.nextSlot, 22, "missing loaded addresses cannot hide pool membership");
+  await assert.rejects(runRangeBackfill(slotRange, { rpc: blockRpc((slot, b) => slot === 20 ? { ...b, blockTime: T0 } : b), ...mem() }), /independently bracket/);
+});
+
+test("slot dry-run never adds decoded swaps or claims complete", async () => {
+  const r = await runRangeBackfill({ ...slotRange, dryRun: true }, { rpc: blockRpc(), ...mem() });
+  assert.equal(r.swaps, 0); assert.equal(r.complete, false); assert.equal(r.stoppedBy, "dry_run");
+});
+
+test("rate limit during initial slot-boundary check persists a resumable slot checkpoint", async () => {
+  const s = mem(); let n = 0;
+  const r = await runRangeBackfill(slotRange, { rpc: async (m, p) => { if (m === "getBlock" && ++n === 1) throw new RpcLimited(429); return blockRpc()(m, p); }, ...s });
+  assert.equal(r.stoppedBy, "rate_limited"); assert.equal(r.complete, false);
+  const resumed = await runRangeBackfill(slotRange, { rpc: blockRpc(), ...s }); assert.equal(resumed.complete, true);
 });
