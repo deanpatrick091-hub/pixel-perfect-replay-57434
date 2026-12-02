@@ -1,0 +1,94 @@
+{
+  "format": "shekel-offline-recovery-progress-v1",
+  "pool": "3knRoa81oD2XNwms3RkbEVkF8RQp4LTESmMo11kC2jyT",
+  "mint": "8ynqhTVtdsa88LpPTiXejth8NsZRqYuciyCh8MW1pump",
+  "requestedOriginalWindow": {
+    "startTs": 1796248842,
+    "endTs": 1796249141
+  },
+  "thisRunWindow": {
+    "startTs": 1796248842,
+    "endTs": 1796249111
+  },
+  "completedNewestFirst": [
+    {
+      "startTs": 1796249102,
+      "endTs": 1796249111,
+      "startSlot": 476729704,
+      "endSlot": 476729757,
+      "startBoundaryTime": 1796249100,
+      "endBoundaryTime": 1796249112,
+      "checkedSlots": 54,
+      "poolTransactions": 1008,
+      "swaps": 54,
+      "evidenceFile": "worker/evidence/shekel-1796249102-1796249111.json",
+      "bytes": 28924,
+      "contentSha256": "ef1703e2876064e8b096d854d82073fbdf1edb26181930ce5332c1171024f000"
+    },
+    {
+      "startTs": 1796249092,
+      "endTs": 1796249101,
+      "startSlot": 476729656,
+      "endSlot": 476729709,
+      "startBoundaryTime": 1796249090,
+      "endBoundaryTime": 1796249102,
+      "checkedSlots": 54,
+      "poolTransactions": 1323,
+      "swaps": 80,
+      "evidenceFile": "worker/evidence/shekel-1796249092-1796249101.json",
+      "bytes": 40304,
+      "contentSha256": "ce45ec4f27b91b7aeb3678262d41b55bd2a1b4e1569d9aa6f0f1b2986b473e32"
+    },
+    {
+      "startTs": 1796249082,
+      "endTs": 1796249091,
+      "startSlot": 476729608,
+      "endSlot": 476729664,
+      "startBoundaryTime": 1796249080,
+      "endBoundaryTime": 1796249092,
+      "checkedSlots": 57,
+      "poolTransactions": 2047,
+      "swaps": 87,
+      "evidenceFile": "worker/evidence/shekel-1796249082-1796249091.json",
+      "bytes": 43365,
+      "contentSha256": "45176b3ee1e2f228f87151cd1dcdda9ad9b6023448c0d046693e52a913e8cde2"
+    },
+    {
+      "startTs": 1796249072,
+      "endTs": 1796249081,
+      "startSlot": 476729560,
+      "endSlot": 476729615,
+      "startBoundaryTime": 1796249070,
+      "endBoundaryTime": 1796249082,
+      "checkedSlots": 56,
+      "poolTransactions": 1619,
+      "swaps": 106,
+      "evidenceFile": "worker/evidence/shekel-1796249072-1796249081.json",
+      "bytes": 51571,
+      "contentSha256": "0cff59c93e659ee0b120ec30418e922907de43db90e096e646060e6b14b26a0b"
+    },
+    {
+      "startTs": 1796249062,
+      "endTs": 1796249071,
+      "startSlot": 476729512,
+      "endSlot": 476729567,
+      "startBoundaryTime": 1796249060,
+      "endBoundaryTime": 1796249072,
+      "checkedSlots": 56,
+      "poolTransactions": 962,
+      "swaps": 87,
+      "evidenceFile": "worker/evidence/shekel-1796249062-1796249071.json",
+      "bytes": 43316,
+      "contentSha256": "38e22d9067c02f0d2f80058b11513cd3055cbf8ac8b35e81cdeac8b92b4a1359"
+    }
+  ],
+  "remainingInclusive": {
+    "startTs": 1796248842,
+    "endTs": 1796249061,
+    "seconds": 220
+  },
+  "reason": "Stopped at a completed range boundary for the response time/service budget; see shekel-1796248842-1796249141.final.json",
+  "fiveMinuteComplete": false,
+  "note": "Only listed compact ranges are finalized and complete. No production chart availability is implied.",
+  "progressHash": "0b7de7929c765d1afebdb5397e622b145628ea17c42b972ae2210e18891273aa"
+}
