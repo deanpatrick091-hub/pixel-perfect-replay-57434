@@ -30,6 +30,8 @@ export interface CompactRangeEvidence {
     rejectedTransactions: number; swaps: number; buys: number; sells: number; candle: Candle | null;
   }>;
   swaps: RangeCheckpoint["swaps"][string][];
+  /** Optional offline-only amendments; original partial artifacts and checkpoint hashes remain preserved. */
+  offlineBoostVerifications?: Array<Record<string, unknown>>;
   hashes: {
     algorithm: "sha256"; canonicalization: "sorted-object-keys-json";
     sourceCheckpoint: string; transactionRecords: string; swapRows: string; content: string;

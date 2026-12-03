@@ -1,0 +1,39 @@
+{
+  "format": "shekel-finalized-block-positions-v1",
+  "retrieval": {
+    "method": "getBlock",
+    "commitment": "finalized",
+    "transactionDetails": "signatures",
+    "rewards": false
+  },
+  "positions": [
+    {
+      "signature": "2Vqios1P4LVQV4qXNi4Ru7febjbCgwBEWnavZXsYbg7FAyqHEPXXsH1YMbaQ1wDhoVmBJcibPScosdBwNseSsjfC",
+      "slot": 476728534,
+      "blockTime": 1796248850,
+      "transactionIndex": 541,
+      "blockhash": "LaUswBj1HgecdBAHhDquDjincEARRT3FcDqkZMfunoj",
+      "previousBlockhash": "FtZqa5iaJumnsbVZFSYeX7KjGXhkabrePQX96MwjwNqs",
+      "blockTransactionCount": 606
+    },
+    {
+      "signature": "45XuJg2SQRNjyVriYj6Vsi4ViRfevfsYDM2LthSsx9pE2LeqQnpJB5ck4QNCgqgCyjiSHWGS4xnzjAPiVchM16dt",
+      "slot": 476728588,
+      "blockTime": 1796248861,
+      "transactionIndex": 391,
+      "blockhash": "J9LAYfDXPwL6GS4QxivGGtuvdYPTUQhoWz7wptzzBeh6",
+      "previousBlockhash": "GHPPDNxTdMdyLxzUYhvyVFTHuTHqKhipRdvyq3KMcewV",
+      "blockTransactionCount": 758
+    },
+    {
+      "signature": "2rzr4GXM5pk7Ecq2MSSATpNCdcinatqU3YN7E5yDipyeZVPu8hPSVHrGZfMQwLNSvVVKRckJjbTYfgizMgNJF3CY",
+      "slot": 476728640,
+      "blockTime": 1796248872,
+      "transactionIndex": 191,
+      "blockhash": "BxMLxhb971AjpsagmNcJDxi1zoki6Ew26mwqMtY9L6jZ",
+      "previousBlockhash": "5MgWqdbZb6kbNfa2BnxMgUkfADJhCfvfJBpTTMg6RVpg",
+      "blockTransactionCount": 375
+    }
+  ],
+  "contentSha256": "e559ab23387ce2599d8f08754e3bd7fb76de20e7409ed4296bcf376f699d6ccd"
+}

@@ -1,0 +1,76 @@
+{
+  "format": "shekel-offline-boost-audit-v1",
+  "officialLayoutSha256": "56ab4dac2347a84478373304f091ca7fd617d0ac7587af2da11d41935cd00456",
+  "verified": [
+    {
+      "signature": "2Vqios1P4LVQV4qXNi4Ru7febjbCgwBEWnavZXsYbg7FAyqHEPXXsH1YMbaQ1wDhoVmBJcibPScosdBwNseSsjfC",
+      "slot": 476728534,
+      "blockTime": 1796248850,
+      "txIndex": 541,
+      "swap": {
+        "id": "2Vqios1P4LVQV4qXNi4Ru7febjbCgwBEWnavZXsYbg7FAyqHEPXXsH1YMbaQ1wDhoVmBJcibPScosdBwNseSsjfC:2.3",
+        "signature": "2Vqios1P4LVQV4qXNi4Ru7febjbCgwBEWnavZXsYbg7FAyqHEPXXsH1YMbaQ1wDhoVmBJcibPScosdBwNseSsjfC",
+        "eventIndex": 1,
+        "slot": 476728534,
+        "blockTime": 1796248850,
+        "side": "buy",
+        "baseQty": 715009.859874,
+        "quoteQty": 0.654997872,
+        "price": 9.160683072474339e-7,
+        "trader": "HTVZVEQMBsNanubDPTs3CxDAEGNFQHJY8c1441iy2S5r"
+      },
+      "fixtureSha256": "fa1c15a5c1de797c41b2b1d29cc6574158596a9589aa15d4b6c28e1ed5d1ad85",
+      "output": "worker/evidence/shekel-1796248842-1796248851.json",
+      "contentSha256": "e072e1a7a6e3b99e4654322e112b50c5fb54db31d92d9de2260bdb4b0fb2e1df"
+    },
+    {
+      "signature": "45XuJg2SQRNjyVriYj6Vsi4ViRfevfsYDM2LthSsx9pE2LeqQnpJB5ck4QNCgqgCyjiSHWGS4xnzjAPiVchM16dt",
+      "slot": 476728588,
+      "blockTime": 1796248861,
+      "txIndex": 391,
+      "swap": {
+        "id": "45XuJg2SQRNjyVriYj6Vsi4ViRfevfsYDM2LthSsx9pE2LeqQnpJB5ck4QNCgqgCyjiSHWGS4xnzjAPiVchM16dt:2.3",
+        "signature": "45XuJg2SQRNjyVriYj6Vsi4ViRfevfsYDM2LthSsx9pE2LeqQnpJB5ck4QNCgqgCyjiSHWGS4xnzjAPiVchM16dt",
+        "eventIndex": 1,
+        "slot": 476728588,
+        "blockTime": 1796248861,
+        "side": "buy",
+        "baseQty": 457820.162547,
+        "quoteQty": 0.462484488,
+        "price": 0.0000010101881171572937,
+        "trader": "HTVZVEQMBsNanubDPTs3CxDAEGNFQHJY8c1441iy2S5r"
+      },
+      "fixtureSha256": "ac32f56d5492c29ed31ba028b9a2838d86a2ce9ecc402ec1875419cddaee0d23",
+      "output": "worker/evidence/shekel-1796248852-1796248861.json",
+      "contentSha256": "e8d17f739593095275e4b03cd960d26c6050519a3dffdd46cfdf20ec8462f878"
+    },
+    {
+      "signature": "2rzr4GXM5pk7Ecq2MSSATpNCdcinatqU3YN7E5yDipyeZVPu8hPSVHrGZfMQwLNSvVVKRckJjbTYfgizMgNJF3CY",
+      "slot": 476728640,
+      "blockTime": 1796248872,
+      "txIndex": 191,
+      "swap": {
+        "id": "2rzr4GXM5pk7Ecq2MSSATpNCdcinatqU3YN7E5yDipyeZVPu8hPSVHrGZfMQwLNSvVVKRckJjbTYfgizMgNJF3CY:2.3",
+        "signature": "2rzr4GXM5pk7Ecq2MSSATpNCdcinatqU3YN7E5yDipyeZVPu8hPSVHrGZfMQwLNSvVVKRckJjbTYfgizMgNJF3CY",
+        "eventIndex": 1,
+        "slot": 476728640,
+        "blockTime": 1796248872,
+        "side": "buy",
+        "baseQty": 629148.605532,
+        "quoteQty": 0.725505464,
+        "price": 0.000001153154370240592,
+        "trader": "HTVZVEQMBsNanubDPTs3CxDAEGNFQHJY8c1441iy2S5r"
+      },
+      "fixtureSha256": "63fa66daf8761d1539a895e10321dfc713920f4c5f697a2af6a87bff2d63e44e",
+      "output": "worker/evidence/shekel-1796248872-1796248881.json",
+      "contentSha256": "ed30f0d7d586f3b90f46b92ab658e8a6483ee2fe81a5acd46de7de699f828939"
+    }
+  ],
+  "totals": {
+    "transactions": 3,
+    "recoveredSwaps": 3
+  },
+  "liveIngestionChanged": false,
+  "productionChanged": false,
+  "contentSha256": "d417fa5b1b2eaea0b0be4d53e1475229755c92a856cce993ad167669941539e6"
+}

@@ -1,6 +1,6 @@
 # Roadmap
-- [x] Offline Shekel recovery: audited 1796249062–1796249121 newest-first in six non-overlapping finalized ranges; compact hashed evidence retains 474 swaps/7,706 transactions, with prior proof totaling 581 swaps over 80 contiguous seconds; final checkpoint saved, no release or production changes.
-- [ ] Recover remaining Shekel interval 1796248842–1796249061 (220 seconds) with the same bounded finalized-slot path (blocked by time/free public RPC service budget; resume newest-first from 1796249061).
+- [x] Finalized offline Shekel BoostBuyAndBurn verification with real fixtures/negative tests; preserved partial proofs, canonical-order OHLCV, and audited all 300 seconds (2,583 unique swaps, no residual gap) without release.
+- [x] Offline Shekel finalized scan: all 300 seconds covered; 297 seconds/2,559 swaps verified at 9585018, with three seconds unresolved pending exact BoostBuyAndBurn verification.
 - [x] Preserve terminal Shekel evidence/checkpoints, harden completeness/resumption, verify finalized slot audit (107 swaps over two adjacent 10s windows) and assess durable chart access; remaining five-minute coverage disclosed, no release.
 - [ ] Durable recovered-swap chart read path (blocked: requires approval of separate recovery persistence; no existing swap/history table or storage bucket, proposal in recovery-persistence-review.md).
 - [x] Narrow Shekel candidate: saturation-safe live hints, bounded reconciliation, truthful sparse/empty states and dojis; 80 site/72 worker tests, real local live history and desktop/mobile checks; limitations in shekel-candidate-verification.md; not deployed.
