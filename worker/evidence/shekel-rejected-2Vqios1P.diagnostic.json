@@ -1,0 +1,101 @@
+{
+ "signature": "2Vqios1P4LVQV4qXNi4Ru7febjbCgwBEWnavZXsYbg7FAyqHEPXXsH1YMbaQ1wDhoVmBJcibPScosdBwNseSsjfC",
+ "slot": 476728534,
+ "blockTime": 1796248850,
+ "txIndex": 541,
+ "err": null,
+ "pool": {
+  "address": "3knRoa81oD2XNwms3RkbEVkF8RQp4LTESmMo11kC2jyT",
+  "mint": "8ynqhTVtdsa88LpPTiXejth8NsZRqYuciyCh8MW1pump",
+  "baseVault": "9yhGiabdRYYhxs4oh1HJTX5hoyyu4Ae2oyhAhbXstNvs",
+  "quoteVault": "BQbQcnPcbZAnaVg5cqEhQVLJq398QPK8nFKoraR4vBe9"
+ },
+ "parser": {
+  "swaps": [],
+  "rejectedEvents": 1,
+  "reason": "no_events"
+ },
+ "logs": [
+  "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+  "Program ComputeBudget111111111111111111111111111111 success",
+  "Program ComputeBudget111111111111111111111111111111 invoke [1]",
+  "Program ComputeBudget111111111111111111111111111111 success",
+  "Program pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA invoke [1]",
+  "Program log: Instruction: BoostBuyAndBurn",
+  "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]",
+  "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 112 of 177943 compute units",
+  "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+  "Program TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb invoke [2]",
+  "Program log: Instruction: Burn",
+  "Program TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb consumed 2397 of 175626 compute units",
+  "Program TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb success",
+  "Program data: Z/RSHyz1d3cRlRBrAAAAACKh6HmmAAAAcHkKJwAAAAAAAAAAAAAAADDD2W0AAAAAQs8YC4J/AACVHGi/GQAAAHB5CicAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABweQonAAAAAHB5CicAAAAAKO62vfMk6Q6cKBVXzL+/F61C7kHDwFNfoAgRTTsJfmopEDcjVUrPTthF0ml3yYE3HbK5BU/83YiLAiqSPx6hGwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA6XASWemiPUO5Ctb1BnSpL3sVyr5vh0urxXdeM30KLMcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARyOkDi8sylKAFo4/rCPj+O0VqifZ9fzTmbnDJ7o/2q0AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUzse+poAAAASAAAAYnV5X2V4YWN0X3F1b3RlX2luAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACyQY0ABAAAAAAAAAAAAAAAAaULxAI6bwMAAAAAAAAAAAAAAAAAAAAAAB55eQMAAAAAAAAAAAAAAAA=",
+  "Program pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA invoke [2]",
+  "Program pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA consumed 2140 of 163559 compute units",
+  "Program pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA success",
+  "Program data: P0UcFjBcwrkRlRBrAAAAAHaOKjDZxEvEngHnqKjobMEs8xRA/8alPbaWuc+c/HpvYBTUjRIuba+0KnKKS5Y49PIr67I7HxE2pHvfYm26Bjso7ra98yTpDpwoFVfMv78XrULuQcPAU1+gCBFNOwl+avSEYofB0vyr1vGBX2l/VABW/RZVaGEbANPK6XSCwSxlcHkKJwAAAABweQonAAAAACKh6HmmAAAAskGNAAQAAAAAAAAAAAAAAAWWcuYZAAAAIC4wkdt+AADASc9GAAAAAA==",
+  "Program pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA invoke [2]",
+  "Program pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA consumed 2140 of 143899 compute units",
+  "Program pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA success",
+  "Program pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA consumed 58407 of 199700 compute units",
+  "Program pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA success",
+  "Program 11111111111111111111111111111111 invoke [1]",
+  "Program 11111111111111111111111111111111 success"
+ ],
+ "events": [
+  {
+   "id": "2.2",
+   "checks": {
+    "length": 520,
+    "lengthOk": true,
+    "stackHeight": 2,
+    "eventDiscriminator": "67f4521f2cf57777",
+    "eventPool": "3knRoa81oD2XNwms3RkbEVkF8RQp4LTESmMo11kC2jyT",
+    "eventPoolMatches": true,
+    "parentProgram": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+    "parentIxTag": "694406af000723a2",
+    "eventAccounts": [
+     "GS4CU59F31iL7aR2Q8zVS8DRrcRnXX1yjQ66TqNVQnaR"
+    ],
+    "eventAuthorityOk": true,
+    "parentAccounts": {
+     "a0": "3knRoa81oD2XNwms3RkbEVkF8RQp4LTESmMo11kC2jyT",
+     "a3": "8ynqhTVtdsa88LpPTiXejth8NsZRqYuciyCh8MW1pump",
+     "a4": "So11111111111111111111111111111111111111112",
+     "a7": "3mJ4HKUEukhmXaW8jZR2fdv3xaBgfeYAhCZKKkSqT2Lz",
+     "a8": "GiF7QCV9J8nCgkWjmkA6A35NxWKRmUhoMt9gftdPDTCa"
+    },
+    "poolMintsVaultsOk": false,
+    "baseRaw": "715009859874",
+    "quoteRaw": "654997872"
+   }
+  },
+  {
+   "id": "2.3",
+   "checks": {
+    "length": 216,
+    "lengthOk": false,
+    "stackHeight": 2,
+    "eventDiscriminator": "3f451c16305cc2b9",
+    "eventPool": "FU3qUvfztUtBNYTP1kkfAutGnyuVe7QvfcRys93xxpr3",
+    "eventPoolMatches": false,
+    "parentProgram": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+    "parentIxTag": "694406af000723a2",
+    "eventAccounts": [
+     "GS4CU59F31iL7aR2Q8zVS8DRrcRnXX1yjQ66TqNVQnaR"
+    ],
+    "eventAuthorityOk": true,
+    "parentAccounts": {
+     "a0": "3knRoa81oD2XNwms3RkbEVkF8RQp4LTESmMo11kC2jyT",
+     "a3": "8ynqhTVtdsa88LpPTiXejth8NsZRqYuciyCh8MW1pump",
+     "a4": "So11111111111111111111111111111111111111112",
+     "a7": "3mJ4HKUEukhmXaW8jZR2fdv3xaBgfeYAhCZKKkSqT2Lz",
+     "a8": "GiF7QCV9J8nCgkWjmkA6A35NxWKRmUhoMt9gftdPDTCa"
+    },
+    "poolMintsVaultsOk": false,
+    "baseRaw": "14144615491782217334",
+    "quoteRaw": "3895929493917477874"
+   }
+  }
+ ]
+}
