@@ -34,6 +34,7 @@ export const INTERVALS: Record<string, number> = {
   "1s": 1,
   "5s": 5,
   "15s": 15,
+  "30s": 30,
   "1m": 60,
   "5m": 300,
   "15m": 900,
