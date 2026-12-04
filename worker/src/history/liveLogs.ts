@@ -64,7 +64,14 @@ export function createLiveLogs(o: LiveOptions) {
   function start() {
     if (ws || closedByUs) return;
     stats.connects++;
-    const sock = connect(o.url);
+    let sock: Sock;
+    try { sock = connect(o.url); } catch {
+      // The constructor may embed the configured credential or entire URL in its error.
+      stats.lastError = "websocket configuration rejected";
+      const wait = backoff; backoff = Math.min(backoff * 2, RETRY_MAX_MS);
+      if (wanted.size) reconnectTimer = setTimeout(() => { reconnectTimer = null; start(); }, wait);
+      return;
+    }
     ws = sock;
     sock.on("open", () => {
       if (ws !== sock || closedByUs) return;
@@ -92,7 +99,7 @@ export function createLiveLogs(o: LiveOptions) {
           s.id = m.result; s.since = now(); bySub.set(m.result, curve); retries.delete(curve);
         } else {
           subs.delete(curve);
-          retryLater(curve, `logsSubscribe failed: ${m.error?.message ?? "unknown"}; retrying`);
+          retryLater(curve, "logsSubscribe rejected by provider; retrying");
         }
         countSubs();
         return;
@@ -120,7 +127,7 @@ export function createLiveLogs(o: LiveOptions) {
       if (wanted.size) reconnectTimer = setTimeout(() => { reconnectTimer = null; start(); }, wait);
     };
     sock.on("close", () => down("closed"));
-    sock.on("error", (e: Error) => { if (ws !== sock) return; stats.lastError = e?.message ?? "error"; try { sock.close(); } catch { /* */ } down(e?.message ?? "error"); });
+    sock.on("error", () => { if (ws !== sock) return; down("websocket transport failure"); try { sock.close(); } catch { /* */ } });
   }
 
   const ping = setInterval(() => {
