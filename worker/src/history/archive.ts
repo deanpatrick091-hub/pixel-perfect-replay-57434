@@ -17,9 +17,9 @@ function sha256Canonical(value: unknown): string {
 
 export const SHEKEL_POOL = "3knRoa81oD2XNwms3RkbEVkF8RQp4LTESmMo11kC2jyT";
 export const SHEKEL_MINT = "8ynqhTVtdsa88LpPTiXejth8NsZRqYuciyCh8MW1pump";
-export const SHEKEL_RANGE = "shekel-3knRoa81-1796248842-1796249141";
-const AUDITED_FILE_SHA = "e39604e83633e132e7fba0c3356987d42de5b6af0b8a9bf8fea1c65e6b55ddf2";
-const AUDITED_SHA = "bdbc61844fe18993e24460d51e52a443a4cddb31df66bc9f675acd157f78e233";
+export const SHEKEL_RANGE = "shekel-3knRoa81-1796248832-1796249151";
+const AUDITED_FILE_SHA = "05c5627256c376d5755401b1329c2bbd4fc37237ec229c25bc41763657428aac";
+const AUDITED_SHA = "54e10ec2539563e1bc66de2d3b89d0899fd07156f4c1963d2ff33f812972f21e";
 
 export const ARCHIVE_PARSER = "pumpswap-finalized-v1+boost-offline-v1";
 export const MAX_ARCHIVE_RANGES = 50;          // per pool
@@ -113,12 +113,12 @@ export function bundledShekelArchive(): ArchiveSource {
     name: "bundled-finalized-shekel",
     async load(pool, mint) {
       if (pool !== SHEKEL_POOL || mint !== SHEKEL_MINT) return { ranges: [], swaps: [] };
-      cached ??= readFile(new URL("./shekel-1796248842-1796249141.manifest.json", import.meta.url), "utf8").then((json) => {
+      cached ??= readFile(new URL("./shekel-1796248832-1796249151.manifest.json", import.meta.url), "utf8").then((json) => {
         if (createHash("sha256").update(json).digest("hex") !== AUDITED_FILE_SHA) throw new Error("unexpected bundled Shekel file");
         const manifest = JSON.parse(json);
         if (manifest.hashes?.content !== AUDITED_SHA) throw new Error("unexpected Shekel archive digest");
         const { range, swaps } = rowsFromManifest(manifest, SHEKEL_RANGE);
-        if (range.pool !== pool || range.mint !== mint || range.start_ts !== 1796248842 || range.end_ts !== 1796249141 || swaps.length !== 2583)
+        if (range.pool !== pool || range.mint !== mint || range.start_ts !== 1796248832 || range.end_ts !== 1796249151 || swaps.length !== 2714)
           throw new Error("unexpected Shekel archive scope");
         return { ranges: [range], swaps };
       }).catch((err) => { cached = undefined; throw err; });

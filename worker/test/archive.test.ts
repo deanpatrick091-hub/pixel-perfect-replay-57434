@@ -91,9 +91,14 @@ test("packaged archive is pinned, scoped to the exact pool and mint, and reloads
     }
     const raw = await source.load(SHEKEL_POOL, SHEKEL_MINT);
     const validated = validateArchive(SHEKEL_POOL, SHEKEL_MINT, raw);
-    assert.equal(raw.swaps.length, 2583);
-    assert.equal(validated.swaps.length, 2583);
-    assert.equal(candlesOf(validated.swaps, 1).length, 300);
+    assert.equal(raw.swaps.length, 2714);
+    assert.equal(validated.swaps.length, 2714);
+    assert.deepEqual(validated.ranges.map(r => [r.startTs, r.endTs]), [[1796248832, 1796249151]]);
+    const old = rowsFromManifest(MANIFEST, RANGE);
+    const original = validateArchive(SHEKEL_POOL, SHEKEL_MINT, { ranges: [old.range], swaps: old.swaps });
+    const expanded = candlesOf(validated.swaps, 1);
+    assert.equal(expanded.length, 320);
+    assert.deepEqual(expanded.filter(c => c.t >= 1796248842 && c.t <= 1796249141), candlesOf(original.swaps, 1));
   }
 });
 
