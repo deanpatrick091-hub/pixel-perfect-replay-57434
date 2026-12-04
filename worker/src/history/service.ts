@@ -31,7 +31,7 @@ const TX_PER_REFRESH = 30;
 export const BACKFILL_TX_PER_REFRESH = 6;
 export const MAX_TRIES = 8;            // null / transport error: retried with backoff (~3 min) before being reported
 const RETRY_BASE_MS = 1_000, RETRY_MAX_MS = 60_000;
-const MAX_PENDING = 600;
+export const MAX_PENDING = 600;
 export const MAX_SCAN_ROWS = 600;
 export const MAX_SWAPS = 5_000;
 export const MAX_DONE_SIGS = 3_000;
@@ -195,8 +195,7 @@ export function createHistoryService(deps: HistoryDeps) {
       else if (oldest?.blockTime != null && oldest.blockTime < e.back.floorTs) e.back.state = "done_age";
       else { e.back.state = "in_progress"; e.back.before = oldest.signature; }
     }
-    const p = [...e.open];
-    if (p.length > MAX_PENDING) for (const s of p.sort((a, b) => a.rank - b.rank).slice(0, p.length - MAX_PENDING)) { finish(e, s); e.droppedTx++; }
+    while (e.open.size > MAX_PENDING) evictPending(e);
     const done = [...e.sigs.values()].filter((s) => s.done);
     if (done.length > MAX_DONE_SIGS) for (const s of done.sort((a, b) => a.rank - b.rank).slice(0, done.length - MAX_DONE_SIGS)) e.sigs.delete(s.signature);
   }
@@ -275,6 +274,18 @@ export function createHistoryService(deps: HistoryDeps) {
     deps.onChange?.(e.marketId);
   }
 
+  // Keep the same memory/RPC budget: recent notifications displace the oldest
+  // lowest-priority idle work, rather than being discarded before log validation.
+  // Removing its provisional bars is mandatory: no orphaned unreconciled data.
+  function evictPending(e: Entry): boolean {
+    const s = [...e.open].filter((x) => !x.busy)
+      .sort((a, b) => b.prio - a.prio || a.rank - b.rank)[0];
+    if (!s) return false;
+    finish(e, s); e.droppedTx++;
+    dropProvisional(e, s.signature, "expired");
+    return true;
+  }
+
   const liveReady = (e: Entry) => { const t = now(); for (const s of e.open) if (s.prio === 0 && !s.busy && s.nextTryAt <= t) return true; return false; };
 
   function retryLater(e: Entry, s: SigMeta, kind: "transport" | "null") {
@@ -291,6 +302,9 @@ export function createHistoryService(deps: HistoryDeps) {
 
   async function decodeTransactions(e: Entry, maxPrio: Priority, budget: number) {
     for (let i = 0; i < budget; i++) {
+      // A slow transaction window must yield when the gap-safe newest scan is due.
+      // Live work remains priority 0, but historical rounds cannot monopolize it.
+      if (i > 0 && maxPrio > 0 && scanDue(e)) return;
       const s = nextSig(e, maxPrio);
       if (!s) return;
       s.busy = true;
@@ -421,14 +435,14 @@ export function createHistoryService(deps: HistoryDeps) {
     if (!e || !viewed(e) || e.poolError || (e.kind === "amm" && !e.pool)) return;
     stats.liveHints++; e.live.hints++; e.live.lastHintAt = h.receivedAt;
     const known = e.sigs.get(h.signature);
-    if (known?.exhausted && known.done && e.open.size < MAX_PENDING) {
+    if ((!known || known.exhausted) && e.open.size >= MAX_PENDING && !evictPending(e)) return;
+    if (known?.exhausted && known.done) {
       // A new notification for a transaction we gave up on: verify it again (undo its gap count).
       if (known.lastErr === "null") e.missingTx--; else e.transportFailedTx--;
       Object.assign(known, { done: false, exhausted: false, tries: 0, nextTryAt: 0, prio: 0, hintAt: h.receivedAt });
       e.open.add(known);
     } else if (known) { if (!known.done) { known.prio = 0; known.nextTryAt = 0; known.hintAt ??= h.receivedAt; } }
-    else if (e.open.size < MAX_PENDING) addSig(e, { signature: h.signature, slot: h.slot }, ++e.highRank, 0, h.receivedAt);
-    else return; // backlog full: the next signature scan lists it (or discloses a gap)
+    else addSig(e, { signature: h.signature, slot: h.slot }, ++e.highRank, 0, h.receivedAt);
     chartFromLogs(e, h);
     kick(e);
   }
