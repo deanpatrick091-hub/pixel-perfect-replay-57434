@@ -311,7 +311,7 @@ export function createHistoryService(deps: HistoryDeps) {
     else s.nextTryAt = now() + retryDelay(s.tries, s.prio);
   }
 
-  async function decodeTransactions(e: Entry, maxPrio: Priority, budget: number) {
+  async function decodeTransactions(e: Entry, maxPrio: Priority, budget: number, firstCandleOnly = false) {
     for (let i = 0; i < budget; i++) {
       // A slow transaction window must yield when the gap-safe newest scan is due.
       // Live work remains priority 0, but historical rounds cannot monopolize it.
@@ -335,6 +335,7 @@ export function createHistoryService(deps: HistoryDeps) {
       // Not yet available on this node (common right after a live hint), or no block time yet: retry, never mark processed.
       if (tx == null || typeof tx.blockTime !== "number") { retryLater(e, s, "null"); continue; }
       acceptTransaction(e, s, tx);
+      if (firstCandleOnly && e.verified > 0) return;
     }
   }
 
@@ -403,7 +404,16 @@ export function createHistoryService(deps: HistoryDeps) {
       for (const [txIndex, tx] of block.transactions.entries()) {
         const signature = tx?.transaction?.signatures?.[0];
         const s = candidates.get(signature);
-        if (!s || !tx?.meta || !Array.isArray(tx.transaction?.message?.accountKeys)) continue;
+        if (!tx?.meta || !Array.isArray(tx.transaction?.message?.accountKeys)) continue;
+        if (!s) {
+          // The cold market may have already seeded its first verified swap. Reconcile that known
+          // transaction's position as well, so a dense slot doesn't revert to listing-rank order.
+          const existing = e.sigs.get(signature);
+          if (existing?.done && existing.slot === slot) {
+            learnIndex(e, { signature, slot, transactionIndex: txIndex, err: tx.meta.err, blockTime: block.blockTime });
+          }
+          continue;
+        }
         candidates.delete(signature);
         // Don't resolve obviously incomplete rows; leave them for normal per-signature verification.
         if (tx.meta.err == null && (!Array.isArray(tx.meta.innerInstructions) ||
@@ -438,6 +448,10 @@ export function createHistoryService(deps: HistoryDeps) {
       }
       await decodeTransactions(e, 0, 10);                 // live hints first
       if (scanDue(e)) await scanSignatures(e);            // newest signatures (gap-safe catch-up)
+      // A first visible exact Swap candle must not sit behind an older-priority full-block request.
+      // A capped first slice is only for cold PumpSwap markets, uses the same transaction validator,
+      // and promptly gives way to the normal recent/backfill scheduler.
+      if (e.kind === "amm" && e.verified === 0) await decodeTransactions(e, 1, 2, true);
       await decodeDenseSlot(e);
       await decodeTransactions(e, 1, TX_PER_REFRESH);     // live > recent (newest first: first visible candles)
       await decodeTransactions(e, 2, BACKFILL_TX_PER_REFRESH); // then a bounded slice of older backfill
