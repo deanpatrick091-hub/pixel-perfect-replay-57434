@@ -1,24 +1,15 @@
 import WebSocket from "ws";
 import { createRpc, RpcForbidden, RpcLimited } from "./rpc.ts";
+import { validateHeliusCanaryEndpoint } from "./heliusEndpoint.ts";
 import { extractSwaps } from "./pumpEvents.ts";
 import { extractPumpSwapSwaps, verifyPoolAccount } from "./pumpSwapEvents.ts";
 
-const HOST = "mainnet.helius-rpc.com";
 // Chain-confirmed ground truth chosen before querying Helius: no user input, no wallet operations.
 const cases = [
   { chart: "BITDOWN", address: "AQnCSZ4XfGuuuE9xTB56B6NFpx9zpYjovTQnmGCv9x5f", mint: "63Zo2sSYcDh8RT4pWKtdjq1WJDC5W5ZVW4rf8ju4pump", sig: "2Hk5PCJxPvrmTDM9nVWtwoehTzyHkbLWv6UtokaRCd4NyEbVZC5JC3cBuTH4YUwJ86tGC3umf2Wq7UPviszkfygD", time: 1796403105, amm: false },
   { chart: "GOAT", address: "2Z4mXpczUr9vmvGoNXBY4h6BdgsrMeZf1vpRS6JmoEG2", mint: "5DWneVX4nvMG1fLEfaXrdkbBZi4iRW8zi4onTpM9pump", sig: "5XqHxA7QKeJeAq2EdAZH4NQcsruXyUU6oMyDu8zoGdY7gpkwE7zRMXZKmX4MsvrYmH7euaVPz7WBzwWj4L8fbiJQ", time: 1796403005, amm: true },
   { chart: "CAPYBARA", address: "3u7JGUqfjkTd5cexWjyHdESHJSPaprAQzKtFouRnPoB1", mint: "Dsa4YR4jQL8FNvyVDig5FSEVQTGWDReLsB9DuEiUpump", sig: "5SebEQEnReNGxUtaxVVhgpwPxFqRe7T6hVU7ggM4FxxMANK1ov5Voht4kCUD5CtDxogMJaA18uTAwUFdz75HAa7U", time: 1796403079, amm: false },
 ] as const;
-
-export function validateHeliusCanaryEndpoint(v: string): URL | null {
-  try {
-    const u = new URL(v);
-    const key = u.searchParams.get("api-key");
-    return u.origin === `https://${HOST}` && u.pathname === "/" && !u.username && !u.password && !u.hash &&
-      [...u.searchParams].length === 1 && key && /^[a-zA-Z0-9_-]{16,128}$/.test(key) ? u : null;
-  } catch { return null; }
-}
 
 function probeSocket(endpoint: URL, address: string): Promise<boolean> {
   const wsUrl = new URL(endpoint);
