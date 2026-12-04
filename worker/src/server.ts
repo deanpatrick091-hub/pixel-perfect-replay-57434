@@ -7,6 +7,7 @@ import { solUsd, solUsdFresh } from "./solusd.ts";
 import type { Market, Store } from "./store.ts";
 import { history, onHistoryChange } from "./history/index.ts";
 import { createIndexedMinutes } from "./history/indexedMinutes.ts";
+import { createOnDemandChartMarkets } from "./restore.ts";
 
 const PUMP_INITIAL_VIRTUAL_SOL = 30;
 const indexed = createIndexedMinutes();
@@ -45,11 +46,12 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
     res.end(JSON.stringify(body));
   };
 
-  const server = http.createServer((req, res) => {
+  const archivedMarkets = createOnDemandChartMarkets({ configuration: process.env.PUBLIC_MARKET_CATALOG });
+  const server = http.createServer(async (req, res) => {
     const u = new URL(req.url ?? "/", "http://x");
     const p = u.pathname;
     if (p === "/health") return json(req, res, 200, { ok: true, t: Date.now() });
-    if (p === "/status") return json(req, res, 200, statusFn());
+    if (p === "/status") return json(req, res, 200, { ...statusFn(), indexedMinutes: indexed.stats });
     if (p === "/api/snapshot") {
       const list = [...store.markets.values()].sort((a, b) => b.launchedAt - a.launchedAt).slice(0, 600).map((m) => summary(store, m));
       return json(req, res, 200, { seq: store.seq, reference: reference(), markets: list });
@@ -62,8 +64,13 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
     }
     const mm = p.match(/^\/api\/markets\/(.+)$/);
     if (mm) {
-      const m = store.markets.get(decodeURIComponent(mm[1]));
-      if (!m) return json(req, res, 404, { error: "market not tracked by this worker" });
+      let id: string;
+      try { id = decodeURIComponent(mm[1]); } catch { return json(req, res, 400, { error: "invalid market id" }); }
+      const m = store.markets.get(id) ?? await archivedMarkets.get(id);
+      if (!m) {
+        const transient = archivedMarkets.enabled && /^solana:(curve|pool):[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id) && !archivedMarkets.definitelyMissing(id);
+        return json(req, res, transient ? 503 : 404, { error: transient ? "Older market lookup temporarily unavailable; retry shortly" : "market not available from this worker" });
+      }
       const siblings = (store.byMint.get(m.mint) ?? []).map((i) => store.markets.get(i)).filter(Boolean).map((x) => summary(store, x!));
       return json(req, res, 200, { seq: store.seq, reference: reference(), market: summary(store, m), siblings, tape: store.tapes.get(m.id) ?? [] });
     }
@@ -84,7 +91,9 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       const id = u.searchParams.get("market") ?? "";
       const tf = u.searchParams.get("tf") ?? "";
       if (tf !== "1m" && tf !== "5m") return json(req, res, 400, { error: "indexed candles are available only at minute resolution" });
-      void indexed.minutes(store.markets.get(id), id, tf).then((value) => {
+      let m = store.markets.get(id) ?? await archivedMarkets.get(id);
+      m = store.markets.get(id) ?? m;
+      void indexed.minutes(m ?? undefined, id, tf).then((value) => {
         if (!res.destroyed) json(req, res, 200, value);
       });
       return;
@@ -95,7 +104,8 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       const tf = u.searchParams.get("tf") ?? "1m";
       const sec = INTERVALS[tf];
       if (!Object.hasOwn(INTERVALS, tf)) return json(req, res, 400, { error: "unsupported timeframe" });
-      const h = history(store.markets.get(id), id, sec, { retry: u.searchParams.get("retry") === "1" });
+      const cachedMarket = store.markets.get(id) ?? await archivedMarkets.get(id);
+      const h = history(store.markets.get(id) ?? cachedMarket ?? undefined, id, sec, { retry: u.searchParams.get("retry") === "1" });
       const delivery = (h as { live?: { state: string } }).live?.state === "streaming" ? "live+polled" : "polled";
       const body = { market: id, tf, quoteCcy: "SOL", delivery, ...h };
       const archive = (h as { archive?: { swaps?: number } }).archive;
