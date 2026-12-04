@@ -38,10 +38,17 @@ export function createRpc(o: RpcOptions) {
   const METHOD_WINDOW_MS = 10_000;
   const methodLimit = new Map<string, number>();
   const methodBlockedUntil = new Map<string, number>();
+  const methodStarts = new Map<string, number[]>();
   const methodWait = (m: string, t: number) => {
     const blocked = (methodBlockedUntil.get(m) ?? 0) - t;
     if (blocked > 0) return blocked;
-    return 0;
+    const recent = methodStarts.get(m);
+    if (!recent) return 0;
+    while (recent.length && recent[0] <= t - METHOD_WINDOW_MS) recent.shift();
+    const declared = methodLimit.get(m);
+    // Leave one call of headroom when possible; in-flight requests are already counted.
+    const ceiling = declared == null ? Infinity : Math.max(1, declared - 1);
+    return recent.length >= ceiling ? Math.max(0, recent[recent.length - ceiling] + METHOD_WINDOW_MS - t) : 0;
   };
   const queue: W[] = [];
   let active = 0, lastStart = 0, cooldownUntil = 0, cooldownReason: "rate_limited" | "forbidden" | null = null, penalty = 0, seq = 0;
@@ -86,6 +93,8 @@ export function createRpc(o: RpcOptions) {
       const [w] = queue.splice(best, 1);
       stats.queued = queue.length;
       active++; lastStart = t;
+      const starts = methodStarts.get(w.method) ?? [];
+      starts.push(t); methodStarts.set(w.method, starts);
       w.go();
     }
   }
@@ -103,7 +112,7 @@ export function createRpc(o: RpcOptions) {
     // The provider says this method's allowance is used up: hold just that method for a window
     // instead of spending a 429 (which cools down every method, including live hints and scans).
     const rem = r.headers?.get?.("x-ratelimit-method-remaining");
-    if (rem != null && rem !== "" && Number(rem) <= 0) { methodBlockedUntil.set(method, now() + METHOD_WINDOW_MS); stats.methodHolds++; }
+    if (rem != null && rem !== "" && Number(rem) <= 0) { methodBlockedUntil.set(method, now() + Math.max(METHOD_WINDOW_MS, retryAfter(r))); stats.methodHolds++; }
   }
   function retryAfter(r: Response) {
     return parseRetryAfter(r.headers?.get?.("retry-after") ?? null, now()) ?? 0;

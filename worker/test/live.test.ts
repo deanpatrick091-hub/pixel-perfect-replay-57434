@@ -72,7 +72,9 @@ test("backfill: seeds newest window, then pages older history within the signatu
   assert.equal(s.backfill!.state, "done_limit");
   assert.equal(s.backfill!.listedSignatures, BACKFILL_MAX_SIGS);
   assert.equal(s.swaps, BACKFILL_MAX_SIGS, "exactly the listed window, nothing past the limit");
-  assert.equal(s.state, "ok");
+  assert.equal(s.state, "partial");
+  assert.equal(s.coverage, "incomplete");
+  assert.equal(s.completedAt, null);
   assert.equal(s.oldestTs, 1_700_000_000 - (BACKFILL_MAX_SIGS - 1));
 });
 
@@ -83,6 +85,8 @@ test("backfill: stops at the age floor and at curve creation", async () => {
   for (let i = 0; i < 40; i++) { await h.run(); h.advance(2_000); }
   const s = h.snap();
   assert.equal(s.backfill!.state, "done_age");
+  assert.equal(s.coverage, "incomplete");
+  assert.equal(s.completedAt, null);
   assert.ok(s.oldestTs! >= 1_700_000_000 - 48 * 3_600);
   assert.ok(s.swaps > 100, "kept backfilling past the first window");
   const h2 = harness({ sigs: [mk(500, 100, 1)], older: [mk(600, 20, 1)], txs });

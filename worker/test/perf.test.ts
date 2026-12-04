@@ -106,3 +106,25 @@ test("slow historical decodes yield to a due newest scan rather than consuming t
   h.advance(2000); await h.run();
   assert.equal(h.calls[6], "getSignaturesForAddress", "newest scan resumes next round");
 });
+
+test("learned method ceiling reserves headroom before provider 429 and leaves other reads available", async () => {
+  let time = 1_900_000_000_000;
+  const realStart = Date.now();
+  const calls: string[] = [];
+  const c = createRpc({ url: "x", now: () => time + Date.now() - realStart, maxRps: 1000, fetch: (async (_url: string, init: RequestInit) => {
+    const method = JSON.parse(String(init.body)).method;
+    calls.push(method);
+    return new Response(JSON.stringify({result: method}), { headers: {"x-ratelimit-method-limit": "3", "x-ratelimit-method-remaining": "1"} });
+  }) as any });
+  await c.rpc("getTransaction", ["one"]);
+  time += 100;
+  await c.rpc("getTransaction", ["two"]);
+  time += 100;
+  const third = c.rpc("getTransaction", ["three"]);
+  assert.equal(await c.rpc("getAccountInfo", ["pool"]), "getAccountInfo");
+  assert.deepEqual(calls, ["getTransaction", "getTransaction", "getAccountInfo"]);
+  time += 10_000;
+  const wake = c.rpc("getSignaturesForAddress", ["pool"]);
+  assert.equal(await third, "getTransaction");
+  await wake;
+});
