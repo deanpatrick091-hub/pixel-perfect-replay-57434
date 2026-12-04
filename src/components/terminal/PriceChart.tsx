@@ -8,8 +8,9 @@ import { INTERVALS } from "@/lib/market/candles";
 import { Button } from "@/components/ui/button";
 import { fmtPriceSig } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { createDojiPrimitive, flatPrice } from "@/lib/chart/doji";
 
-export const TIMEFRAMES = ["1s", "5s", "15s", "1m", "5m", "15m", "1h", "4h", "1D"] as const;
+export const TIMEFRAMES = ["1s", "5s", "15s", "30s", "1m", "5m", "15m", "1h", "4h", "1D"] as const;
 
 // The chart library only understands rgb/hex, so resolve theme tokens (oklch) through a canvas.
 function cssVar(name: string) {
@@ -38,7 +39,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const el = useRef<HTMLDivElement>(null);
-  const api = useRef<{ chart: any; candles: any; buyVolume: any; sellVolume: any; up: string; down: string } | null>(null);
+  const api = useRef<{ chart: any; candles: any; buyVolume: any; sellVolume: any; up: string; down: string; dojis: ReturnType<typeof createDojiPrimitive> } | null>(null);
   const [tf, setTf] = useState<(typeof TIMEFRAMES)[number]>("1m");
   const [ready, setReady] = useState(false);
   const [chartError, setChartError] = useState(false);
@@ -47,6 +48,8 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
   const [now, setNow] = useState(() => Date.now());
   const [live, setLive] = useState<{ candles: Candle[]; note: string } | null>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const [indexed, setIndexed] = useState<{ key: string; candles: Candle[] | null } | null>(null);
+  const [requested, setRequested] = useState<{ key: string; source: "indexed" | "chain" } | null>(null);
   // Default: traded intervals side by side (quiet intervals compressed, disclosed). "time" keeps real spacing.
   const [gapMode, setGapMode] = useState<GapMode>("compact");
   const manualView = useRef(false);
@@ -87,9 +90,12 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       const up = cssVar("--up"), down = cssVar("--down");
       // Close >= open is bullish (green), close < open bearish (red); body, border and wick all follow.
       const candles = chart.addSeries(lc.CandlestickSeries, {
+        priceLineVisible: false,
         upColor: up, downColor: down, borderUpColor: up, borderDownColor: down, wickUpColor: up, wickDownColor: down,
         priceFormat: { type: "custom", formatter: (p: number) => fmtPriceSig(p, digits.current), minMove: 1e-12 },
       });
+      const dojis = createDojiPrimitive(up, down);
+      candles.attachPrimitive(dojis);
       chart.applyOptions({ layout: { panes: { separatorColor: border, separatorHoverColor: border + "66", enableResize: true } } });
       // Separate volume pane, all bars positive: full bar = total verified volume (sell colour), overlaid green part = verified buy volume.
       const volFmt = (v: number) => { const x = Math.abs(v); return x < 1e-9 ? "0" : x >= 1000 ? `${(x / 1000).toFixed(1)}K` : x >= 1 ? x.toFixed(2) : x.toPrecision(2); };
@@ -99,7 +105,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       chart.panes()[0]?.setStretchFactor(3);
       chart.panes()[1]?.setStretchFactor(1);
       chart.subscribeCrosshairMove((p: any) => setHover(typeof p?.time === "number" ? p.time : null));
-      api.current = { chart, candles, buyVolume, sellVolume, up, down };
+      api.current = { chart, candles, buyVolume, sellVolume, up, down, dojis };
       if (import.meta.env.DEV) (el.current as any).__chart = { chart, candles };
       setReady(true);
     }).catch(() => { if (!disposed) setChartError(true); });
@@ -122,8 +128,33 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     return () => { cancelled = true; clearTimeout(t); };
   }, [useLive, ready, marketId, tf, tick]);
 
-  const list: Candle[] = useMemo(() => (useLive ? live?.candles ?? [] : h?.candles ?? []), [useLive, live, h]);
-  const viewKey = `${marketId}|${tf}|${useLive ? "live" : "hist"}|${gapMode}`;
+  const indexedKey = `${marketId}|${tf}`;
+  const explicitIndexed = requested?.key === indexedKey && requested.source === "indexed";
+  const explicitChain = requested?.key === indexedKey && requested.source === "chain";
+  const canIndex = (tf === "1m" || tf === "5m") && quoteCcy === "SOL" && Boolean(marketId);
+  const tryIndexed = ready && visible && canIndex && !explicitChain &&
+    (explicitIndexed || (!useLive && !h?.candles.length && h != null && h.state !== "empty" && h.state !== "unknown_market"));
+  useEffect(() => {
+    if (!tryIndexed || (tf !== "1m" && tf !== "5m")) return;
+    let alive = true, t: ReturnType<typeof setTimeout>, ctl: AbortController | undefined;
+    const load = async () => {
+      ctl = new AbortController();
+      const timeout = setTimeout(() => ctl?.abort(), 8_000);
+      const res = await feed.indexedMinutes(marketId, tf, ctl.signal);
+      clearTimeout(timeout);
+      if (!alive) return;
+      setIndexed((prev) => res ? { key: indexedKey, candles: res.candles } :
+        (prev?.key === indexedKey && prev.candles?.length ? prev : { key: indexedKey, candles: null }));
+      t = setTimeout(load, res?.candles.length ? 90_000 : 20_000);
+    };
+    t = setTimeout(load, explicitIndexed ? 0 : 2_000);
+    return () => { alive = false; clearTimeout(t); ctl?.abort(); };
+  }, [tryIndexed, marketId, tf, indexedKey, explicitIndexed]);
+
+  const showingIndexed = tryIndexed && indexed?.key === indexedKey && Boolean(indexed.candles?.length);
+  const list: Candle[] = useMemo(() => showingIndexed ? indexed?.candles ?? [] :
+    (useLive ? live?.candles ?? [] : h?.candles ?? []), [showingIndexed, indexed, useLive, live, h]);
+  const viewKey = `${marketId}|${tf}|${showingIndexed ? "indexed" : useLive ? "live" : "hist"}|${gapMode}`;
   const expanded = useMemo(() => seriesRows(list, INTERVALS[tf] ?? 60, gapMode), [list, tf, gapMode]);
   const precision = useMemo(() => priceDigits(list), [list]);
   const pressure = useMemo(() => list.length && list.every((c) => c.buyVolume != null && c.sellVolume != null)
@@ -174,6 +205,9 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     const a = api.current;
     if (!a) return;
     const rows = expanded.rows;
+    // An empty plot has no price axis or moving crosshair price ticks to mistake for trades.
+    a.chart.applyOptions({ rightPriceScale: { visible: list.length > 0 }, crosshair: { vertLine: { visible: list.length > 0 }, horzLine: { visible: list.length > 0 } } });
+    a.dojis.setRows(list);
     const prevReal = new Map<number, Candle | null>();
     { let last: Candle | null = null; for (const r of rows) if (isCandle(r)) { prevReal.set(r.t, last); last = r; } }
     const bar = (c: ChartRow) => {
@@ -223,8 +257,11 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
 
   // ---- status (outside the canvas) ----
   const streaming = h?.live?.state === "streaming";
-  const complete = h?.coverage === "complete";
+  const complete = !showingIndexed && h?.coverage === "complete";
   const baseStatus = ((): { tone: Tone; text: string; retry?: boolean } => {
+    if (showingIndexed) return { tone: "warn", text: "GeckoTerminal indexed history · closed candles · not live" };
+    if (explicitIndexed && indexed?.key === indexedKey && !indexed?.candles?.length)
+      return { tone: "warn", text: "Indexed history isn’t available yet · showing on-chain data if available" };
     if (hist.latest?.candles.length) return { tone: "warn", text: `Market service returned less history (${hist.latest.swaps} swaps, likely restarted and reloading) · showing the previous snapshot of ${h?.swaps ?? 0} swaps${h?.provisionalSwaps ? ` (${h.provisionalSwaps} still unverified)` : ""} until it catches up or a newer swap arrives` };
     if (hist.latest) return { tone: "warn", text: `${hist.latest.error ?? `Latest attempt: ${hist.latest.state}`} · retaining ${h?.swaps ?? 0} swaps${h?.provisionalSwaps ? ` (${h.provisionalSwaps} still unverified)` : ""}`, retry: true };
     if (useLive) return { tone: "live", text: `Swaps streamed by PumpPortal · ${list.reduce((n, c) => n + c.buys + c.sells, 0)} swaps` };
@@ -237,11 +274,14 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       const wait = h.retryAt ? Math.max(0, Math.ceil((h.retryAt - now) / 1000)) : null;
       return { tone: "warn", text: `Free Solana RPC is rate limiting · retrying${wait ? ` in ${wait}s` : ""} · ${head}` };
     }
-    if (h.state === "unavailable") return { tone: "bad", text: `On-chain history request failed · retrying · ${head}`, retry: true };
+    if (h.state === "unavailable") return { tone: "bad", text: `${h.support?.status === "pool_verification_pending" ? h.support.detail : "On-chain history request failed"} · retrying · ${head}`, retry: true };
     if (h.state === "loading") return { tone: "ok", text: h.support?.detail ?? "Loading recent swaps from Solana…" };
     // Connection state and history coverage are separate facts: a connected live feed doesn't make loaded history complete.
     const mode = streaming ? "Live feed connected" : h.live?.state === "reconnecting" || h.live?.state === "subscribing" ? "Connecting live feed · polling" : "Polling (no live feed)";
-    const cov = h.coverage === "complete" ? "history complete" : "history partial";
+    // Live coverage is reported as before; archived ranges are disclosed apart, with no continuity claimed between them.
+    const ar = h.archive?.ranges ?? [];
+    const cov = (h.coverage === "complete" ? (ar.length ? "recent history complete" : "history complete") : "history partial")
+      + (ar.length ? ` · ${h.archive?.swaps ?? 0} archived swaps in ${ar.length} verified range${ar.length > 1 ? "s" : ""} (gaps between ranges not covered)` : "");
     const scanning = h.state === "partial" && (h.pendingTransactions ?? 0) > 0
       ? ` · loading ${h.backfill?.state === "in_progress" ? "older history" : "swaps"} (${h.pendingTransactions} left)` : h.state === "partial" ? " · incomplete coverage" : "";
     const gaps = [h.rejectedEvents ? `${h.rejectedEvents} rejected` : "", h.missingTransactions ? `${h.missingTransactions} missing` : "", h.transportFailedTransactions ? `${h.transportFailedTransactions} failed` : ""].filter(Boolean).join(" · ");
@@ -253,6 +293,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     ? { ...baseStatus, text: `Cached snapshot from ${ago(hist.fetchedAt, now)} · refreshing · ${baseStatus.text}` } : baseStatus;
 
   const diag = ((): string[] => {
+    if (showingIndexed) return ["Source: GeckoTerminal indexed prices for this SOL-quoted market. Only closed traded candles; exact trade counts and directional SOL volume aren't supplied. On-chain history loads separately. No second-level data or trade execution is derived from this source."];
     if (!h || historyOff) return h?.error ? [h.error] : [];
     const out: string[] = [];
     if (gapMode === "compact" && expanded.gaps) out.push(`Compact view: ${expanded.gaps} ${tf} intervals ${complete ? "with no swaps (quiet)" : "with no loaded swaps (history incomplete, so swaps may exist there)"} are compressed so traded candles sit side by side. Each candle keeps its real timestamp and OHLC; nothing is joined or filled. Switch "Gaps" to "Time" for real time spacing.`);
@@ -283,20 +324,23 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     const cmp = headerComparison(list, headerPrice, headerAt);
     if (cmp) out.push(`Same-unit check (${quoteCcy} per token): page header ${fmtPriceSig(cmp.header, 4)} (${headerSource ?? "pool state"}, ${cmp.headerAtMs ? `fetched ${clock(cmp.headerAtMs)}` : "time unknown"}) vs last ${h.provisionalSwaps ? "charted" : "verified"} swap close ${fmtPriceSig(cmp.close, 4)} (${clock(cmp.closeT * 1000)}): ${cmp.pct >= 0 ? "+" : ""}${cmp.pct.toFixed(2)}%. Different sources and moments, so small differences are expected; the header's USD price is its ${quoteCcy} price × the SOL/USD reference.`);
     out.push(`Prices are SOL per token from verified swaps${h.provisionalSwaps ? " plus unverified log-decoded swaps awaiting their transaction check" : ""}. Market cap / USD view is not offered: it would need a verified historical SOL/USD rate for every candle, which this chart doesn't have.`);
-    out.push("Each candle aggregates verified swaps in its interval. Blank slots have no invented OHLC or volume. Volume bars are positive: bar height is total verified volume, the green part is buy volume and the red remainder is sell volume, from verified swap direction, not candle colour. Missing coverage is not proof an interval had no swaps.");
+    out.push("Each candle aggregates loaded swaps in its interval; log-decoded swaps remain provisional until their transaction check. Blank slots have no invented OHLC or volume. Volume bars are positive: bar height is total loaded volume, the green part is buy volume and the red remainder is sell volume, from event direction, not candle colour. Missing coverage is not proof an interval had no swaps.");
     return out;
   })();
 
   const emptyMsg = (() => {
     if (chartError || list.length) return null;
     if (useLive) return live ? <>No swaps observed for this market yet.<br />{live.note}</> : null;
-    if (!h) return null;
+    if (!h) return <>No chart trades loaded yet · requesting on-chain history.</>;
     if (historyOff) return <>{h.error}</>;
     if (h.state === "empty") return <>No successful swaps found in this market's recent transactions.</>;
-    if (h.state === "rate_limited") return <>Waiting for the free Solana RPC to allow more requests…</>;
+    if (h.state === "rate_limited") return <>Waiting for the free Solana RPC to allow more requests…
+      {INTERVALS[tf]! < 60 && quoteCcy === "SOL" && <><br /><button type="button" onClick={() => { setTf("1m"); setRequested({ key: `${marketId}|1m`, source: "indexed" }); }} className="pointer-events-auto text-primary underline">Try indexed 1m history</button></>}
+    </>;
     if (h.state === "unavailable") return <>On-chain history couldn't be loaded yet. Retrying automatically.</>;
     if (h.state === "partial" && !(h.pendingTransactions ?? 0)) return <>No verified swaps decoded yet — some transactions couldn't be loaded or verified, so this isn't proof the market had none.</>;
-    return <>Loading recent swaps…</>;
+    if (h.support?.status === "pool_verification_pending") return <>{h.support.detail}</>;
+    return <>No chart trades decoded yet · {h.pendingTransactions ?? 0} transactions awaiting checks.<br />Incomplete history is not proof of no trading.</>;
   })();
 
   const dot = { live: "bg-up", ok: "bg-muted-foreground", warn: "bg-warn", bad: "bg-down" }[status.tone];
@@ -306,7 +350,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       <div className="flex items-center gap-1 border-b border-border px-2 py-1">
         <div className="scroll-thin flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto" role="group" aria-label="Timeframe">
           {TIMEFRAMES.map((t) => (
-            <Button variant="ghost" size="xs" key={t} onClick={() => setTf(t)} aria-pressed={tf === t}
+            <Button variant="ghost" size="xs" key={t} onClick={() => { setTf(t); setRequested(null); }} aria-pressed={tf === t}
               className={cn("num shrink-0 rounded px-1.5 py-0.5 text-[11px]", tf === t ? "bg-surface-2 text-primary" : "text-muted-foreground hover:text-foreground")}>
               {t}
             </Button>
@@ -324,14 +368,20 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       <div className="flex min-w-0 items-center gap-2 border-b border-border px-2 py-1 text-[11px] text-muted-foreground" role="status">
         <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", dot, status.tone === "live" && "animate-pulse")} aria-hidden />
         <span className="min-w-0 flex-1 truncate">{status.text}</span>
+        {canIndex && <Button variant="ghost" size="xs" onClick={() => {
+          setIndexed(null);
+          setRequested({ key: indexedKey, source: showingIndexed || explicitIndexed ? "chain" : "indexed" });
+        }} aria-pressed={Boolean(showingIndexed || explicitIndexed)} className="shrink-0">
+          {showingIndexed || explicitIndexed ? "On-chain" : "Indexed history"}
+        </Button>}
         {status.retry && <Button variant="outline" size="xs" onClick={hist.retry} className="shrink-0">Retry</Button>}
         {diag.length > 0 && (
           <Button variant="ghost" size="xs" onClick={() => setDetails((d) => !d)} aria-expanded={details} className="shrink-0">{details ? "Hide" : "Details"}</Button>
         )}
       </div>
-      <div className="num hidden flex-wrap gap-x-3 border-b border-border px-2 py-1 text-[11px] sm:flex" aria-label="Verified swap volume">
-        <span className="text-muted-foreground">Volume · available history</span>
-        {pressure ? <><span className="text-up">Buy {pressure.buy.toFixed(3)} {quoteCcy}</span><span className="text-down">Sell {pressure.sell.toFixed(3)} {quoteCcy}</span><span className="text-muted-foreground">Buy {((pressure.buy / (pressure.buy + pressure.sell)) * 100).toFixed(1)}%</span></> : <span className="text-muted-foreground">Buy/sell volume unavailable</span>}
+      <div className="num hidden flex-wrap gap-x-3 border-b border-border px-2 py-1 text-[11px] sm:flex" aria-label={showingIndexed ? "Indexed history" : "Verified swap volume"}>
+        <span className="text-muted-foreground">{showingIndexed ? "Trade counts and buy/sell volume unavailable" : `Volume · loaded history${h?.provisionalSwaps ? " (includes provisional)" : ""}`}</span>
+        {!showingIndexed && (pressure ? <><span className="text-up">Buy {pressure.buy.toFixed(3)} {quoteCcy}</span><span className="text-down">Sell {pressure.sell.toFixed(3)} {quoteCcy}</span><span className="text-muted-foreground">Buy {((pressure.buy / (pressure.buy + pressure.sell)) * 100).toFixed(1)}%</span></> : <span className="text-muted-foreground">Buy/sell volume unavailable</span>)}
         {gapMode === "compact" && expanded.gaps > 0 && <span className="text-warn">{expanded.gaps} {complete ? "quiet" : "no-loaded-swap"} intervals compressed</span>}
         {expanded.omitted > 0 && <span className="text-warn">Older time gaps compressed</span>}
       </div>
@@ -342,7 +392,12 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       )}
       <div className="relative min-h-[260px] flex-1">
         <div ref={el} className="absolute inset-0" />
-        {legend && <Legend t={legend.t} c={legend.c} prev={legend.prev} tf={tf} quoteCcy={quoteCcy} sig={precision.sig} complete={complete} />}
+        {legend && <Legend t={legend.t} c={legend.c} prev={legend.prev} tf={tf} quoteCcy={quoteCcy} sig={precision.sig} complete={complete} indexed={showingIndexed} />}
+        {!showingIndexed && list.length > 0 && (!complete || list.some((c) => flatPrice(c) != null)) && (
+          <span className="pointer-events-none absolute bottom-8 left-2 z-10 bg-background/80 px-1 text-[10px] text-muted-foreground">
+            {list.filter((c) => flatPrice(c) != null).length}/{list.length} bars at one price · {complete ? "loaded trades" : "partial history"}{h?.provisionalSwaps ? ` · ${h.provisionalSwaps} provisional` : ""}
+          </span>
+        )}
         {gapMode === "compact" && expanded.gaps > 0 && (
           <span className="num pointer-events-none absolute left-2 top-11 z-10 rounded bg-background/70 px-1 text-[10px] text-warn sm:hidden">gaps compressed</span>
         )}
@@ -355,7 +410,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
   );
 }
 
-function Legend({ t, c, prev, tf, quoteCcy, sig, complete }: { complete: boolean; t: number; c: Candle | null; prev: Candle | null; tf: string; quoteCcy: string; sig: number }) {
+function Legend({ t, c, prev, tf, quoteCcy, sig, complete, indexed }: { indexed: boolean; complete: boolean; t: number; c: Candle | null; prev: Candle | null; tf: string; quoteCcy: string; sig: number }) {
   const time = new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: tf.endsWith("s") ? "2-digit" : undefined });
   const tone = c ? (candleTone(c, prev) === "up" ? "text-up" : "text-down") : "text-muted-foreground";
   const chg = c && c.o ? ((c.c - c.o) / c.o) * 100 : null;
@@ -370,9 +425,9 @@ function Legend({ t, c, prev, tf, quoteCcy, sig, complete }: { complete: boolean
           <span className="hidden sm:inline"><span className="text-muted-foreground">L</span> <span className={tone}>{f(c.l)}</span></span>
           <span><span className="text-muted-foreground">C</span> <span className={tone}>{f(c.c)}</span></span>
           {chg != null && <span className={tone}>{chg >= 0 ? "+" : ""}{chg.toFixed(2)}%</span>}
-          <span><span className="text-muted-foreground">Vol</span> {c.v.toFixed(3)}</span>
+          {!indexed && <span><span className="text-muted-foreground">Vol</span> {c.v.toFixed(3)}</span>}
           {c.buyVolume != null && c.sellVolume != null && <span className="hidden sm:inline"><span className="text-up">B {c.buyVolume.toFixed(3)}</span> <span className="text-down">S {c.sellVolume.toFixed(3)}</span></span>}
-          <span className="text-muted-foreground">{c.buys + c.sells} swaps</span>
+          {!indexed && <span className="text-muted-foreground">{c.buys + c.sells} swaps</span>}
         </>
       ) : <span className="text-muted-foreground">{complete ? "no swaps in this interval" : "no loaded swaps here (history incomplete; swaps may exist)"}</span>}
     </div>

@@ -26,7 +26,7 @@ export function useAppConfig() {
   });
 }
 
-export function OrderTicket({ m, reference }: { m: MarketSummary; reference: Reference | null }) {
+export function OrderTicket({ m, reference, feedConnected }: { m: MarketSummary; reference: Reference | null; feedConnected: boolean }) {
   const { user } = useAuth();
   const qc = useQueryClient();
   const cfg = useAppConfig();
@@ -62,7 +62,8 @@ export function OrderTicket({ m, reference }: { m: MarketSummary; reference: Ref
   const amt = Number(amount);
 
   const blocked =
-    m.status !== "active" ? "This market has migrated. Trade the destination pool."
+    !feedConnected ? "Market feed offline or reconnecting — paper execution paused."
+    : m.status !== "active" ? "This market has migrated. Trade the destination pool."
     : m.tradeFeed !== "live" ? (m.tradeFeed === "unverified" ? "Live swaps unverified for this pool — paper execution disabled." : "Launch detected · trades unavailable — paper execution disabled.")
     : stateAge > staleSec ? `Market state is ${Number.isFinite(stateAge) ? Math.round(stateAge) + "s" : ""} old (limit ${staleSec}s) — quotes paused.`
     : !qUsd ? "SOL/USD reference is stale or unavailable."
@@ -70,16 +71,16 @@ export function OrderTicket({ m, reference }: { m: MarketSummary; reference: Ref
     : null;
 
   const preview = useMemo(() => {
-    if (!qUsd || !m.reserveQuote || !m.reserveBase || !(amt > 0)) return null;
+    if (blocked || !qUsd || !m.reserveQuote || !m.reserveBase || !(amt > 0)) return null;
     const s = { reserveQuote: m.reserveQuote, reserveBase: m.reserveBase, quoteUsd: qUsd, feeBps: fee };
     return side === "buy" ? quoteBuy(s, amt) : quoteSell(s, amt);
-  }, [qUsd, m.reserveQuote, m.reserveBase, amt, side, fee]);
+  }, [blocked, qUsd, m.reserveQuote, m.reserveBase, amt, side, fee]);
 
   const insufficient = side === "buy" ? amt > cash : amt > held;
   useEffect(() => { idem.current = crypto.randomUUID(); }, [side, amount, slip, m.id]);
 
   async function submit() {
-    if (!preview || state.kind === "pending") return;
+    if (blocked || !preview || state.kind === "pending") return;
     setState({ kind: "pending" });
     try {
       const r: OrderResult = await place({
