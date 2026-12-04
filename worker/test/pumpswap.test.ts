@@ -276,3 +276,41 @@ test("saturation eviction removes orphaned provisional bars and cold pools canno
   assert.equal(snap.provisionalSwaps, 0); assert.equal(snap.live.logExpired, 1);
   assert.equal(snap.pendingTransactions, MAX_PENDING); assert.equal(snap.droppedTransactions, 1);
 });
+
+test("cold PumpSwap renders a verified swap before a queued dense block, then restores canonical order", async () => {
+  const slot = 54000, time = 1_700_000_000;
+  const sigs = Array.from({length: 8}, (_, i) => "cold-market-" + i);
+  const calls: string[] = [];
+  let blockEnter!: () => void, unblock!: () => void;
+  const entered = new Promise<void>(r => { blockEnter = r; });
+  const wait = new Promise<void>(r => { unblock = r; });
+  const exact = (sig: string) => {
+    const i = sigs.indexOf(sig), t = swapTx(true, time, BigInt(i + 1) * 1_000_000_000n);
+    return { ...t, slot, transaction: { ...t.transaction, signatures: [sig] } };
+  };
+  const svc = createHistoryService({ now: () => 1_700_000_001_000, later: () => {}, coolingDown: () => false,
+    rpc: async <T,>(method: string, params: unknown[]): Promise<T> => {
+      calls.push(method);
+      if (method === "getAccountInfo") return { value: account } as T;
+      if (method === "getSignaturesForAddress") return sigs.map(signature=>({ signature, slot, err:null, blockTime:time })) as T;
+      if (method === "getBlock") {
+        blockEnter(); await wait;
+        return {blockTime:time,transactions:sigs.map(exact)} as T;
+      }
+      return exact(String(params[0])) as T;
+    } });
+  svc.history(m, m.id, 1);
+  await entered;
+  try {
+    assert.deepEqual(calls,["getAccountInfo","getSignaturesForAddress","getTransaction","getBlock"]);
+    const first = svc.history(m, m.id, 1);
+    assert.equal(first.swaps, 1);
+    assert.equal(first.candles[0].o,1);
+    assert.equal(first.provisionalSwaps,0);
+    assert.notEqual(first.coverage,"complete");
+  } finally { unblock(); }
+  await svc._inflight(m.id);
+  const final = svc.history(m, m.id, 1);
+  assert.equal(final.swaps,8);
+  assert.deepEqual([final.candles[0].o,final.candles[0].c],[1,8]);
+});
