@@ -25,3 +25,14 @@ export const config = {
 
 export const runtime = { tradesRejected: null as string | null };
 export const tradeSubsEnabled = () => config.enableTradeSubs && !!config.pumpPortalKey && !runtime.tradesRejected;
+
+/** Public diagnostics identify the provider without exposing credentials in path, query or user info. */
+export function publicRpcOrigin(endpoint: string): string {
+  try {
+    const url = new URL(endpoint);
+    if (!["https:", "http:", "wss:", "ws:"].includes(url.protocol)) return "configured endpoint";
+    return url.origin;
+  } catch {
+    return "configured endpoint";
+  }
+}

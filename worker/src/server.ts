@@ -6,8 +6,10 @@ import { config } from "./config.ts";
 import { solUsd, solUsdFresh } from "./solusd.ts";
 import type { Market, Store } from "./store.ts";
 import { history, onHistoryChange } from "./history/index.ts";
+import { createIndexedMinutes } from "./history/indexedMinutes.ts";
 
 const PUMP_INITIAL_VIRTUAL_SOL = 30;
+const indexed = createIndexedMinutes();
 
 export function summary(store: Store, m: Market) {
   const st = store.stats(m.id);
@@ -69,7 +71,7 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       const id = u.searchParams.get("market") ?? "";
       const tf = u.searchParams.get("tf") ?? "1m";
       const sec = INTERVALS[tf];
-      if (!sec) return json(req, res, 400, { error: "unsupported timeframe" });
+      if (!Object.hasOwn(INTERVALS, tf)) return json(req, res, 400, { error: "unsupported timeframe" });
       const cb = store.candles.get(id);
       const m = store.markets.get(id);
       return json(req, res, 200, {
@@ -78,12 +80,21 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
         note: "Built only from swaps observed live by this worker since it started tracking the market. Earlier history is not shown.",
       });
     }
+    if (p === "/api/indexed-minutes" && req.method === "GET") {
+      const id = u.searchParams.get("market") ?? "";
+      const tf = u.searchParams.get("tf") ?? "";
+      if (tf !== "1m" && tf !== "5m") return json(req, res, 400, { error: "indexed candles are available only at minute resolution" });
+      void indexed.minutes(store.markets.get(id), id, tf).then((value) => {
+        if (!res.destroyed) json(req, res, 200, value);
+      });
+      return;
+    }
     if (p === "/api/history") {
       // Read-only chart history from public Solana RPC; never used for quotes or paper execution.
       const id = u.searchParams.get("market") ?? "";
       const tf = u.searchParams.get("tf") ?? "1m";
       const sec = INTERVALS[tf];
-      if (!sec) return json(req, res, 400, { error: "unsupported timeframe" });
+      if (!Object.hasOwn(INTERVALS, tf)) return json(req, res, 400, { error: "unsupported timeframe" });
       const h = history(store.markets.get(id), id, sec, { retry: u.searchParams.get("retry") === "1" });
       const delivery = (h as { live?: { state: string } }).live?.state === "streaming" ? "live+polled" : "polled";
       const body = { market: id, tf, quoteCcy: "SOL", delivery, ...h };
