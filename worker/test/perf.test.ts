@@ -93,3 +93,16 @@ test("rpc: long or HTTP-date Retry-After is honored in full and overlapping cool
   await assert.rejects(e.rpc("m", ["3"]), RpcLimited);
   assert.equal(pending.length, 2, "new requests do not bypass the provider cooldown");
 });
+
+test("slow historical decodes yield to a due newest scan rather than consuming the full transaction batch", async () => {
+  const txs: Record<string, any> = {};
+  const rows = Array.from({ length: 100 }, (_, i) => {
+    const id = `S${i}`; txs[id] = tx(1000 - i, 1_700_000_000 - i, [eventData({ sol: 1_000_000n, tok: 1_000_000n, buy: true })]);
+    return sig(id, 1000 - i);
+  });
+  const h = harness({ sigs: [rows, []], txs, fail: (method) => { if (method === "getTransaction") h.advance(4000); return null; } });
+  await h.run();
+  assert.equal(h.calls.filter((m) => m === "getTransaction").length, 5, "four slow recent decodes then at most one before yielding backfill");
+  h.advance(2000); await h.run();
+  assert.equal(h.calls[6], "getSignaturesForAddress", "newest scan resumes next round");
+});
