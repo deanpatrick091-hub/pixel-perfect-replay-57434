@@ -18,6 +18,7 @@ export const isBackoff = (e: unknown): e is RpcLimited | RpcForbidden => e insta
 export interface RpcOptions {
   url: string; maxRps: number; maxConcurrent?: number; maxQueue?: number; timeoutMs?: number; transportRetries?: number;
   fetch?: typeof fetch; now?: () => number; retryDelayMs?: number;
+  heliusBudget?: number;
 }
 
 export function createRpc(o: RpcOptions) {
@@ -52,11 +53,18 @@ export function createRpc(o: RpcOptions) {
   };
   const queue: W[] = [];
   let active = 0, lastStart = 0, cooldownUntil = 0, cooldownReason: "rate_limited" | "forbidden" | null = null, penalty = 0, seq = 0;
+  let quotaDate = -1, quotaUsed = 0;
+  const dayMs = 86_400_000;
+  const resetQuota = (t: number) => {
+    const day = Math.floor(t / dayMs);
+    if (day > quotaDate) { quotaDate = day; quotaUsed = 0; }
+  };
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const stats = {
     requests: 0, ok: 0, timeouts: 0, transportErrors: 0, rpcErrors: 0, limited: 0, forbidden: 0, rejectedBusy: 0, retried: 0, deduped: 0, methodHolds: 0, methodLimits: {} as Record<string, number>,
     queued: 0, maxQueue, lastLimitedAt: 0, cooldownUntil: 0, cooldownReason: null as string | null,
+    dailyBudget: o.heliusBudget ?? null, dailyEstimatedCredits: 0, lastLocalBudgetLimitAt: null as number | null,
     lastError: null as string | null, lastErrorAt: 0, latencyMs: null as number | null, budgetRps: 1000 / gap,
   };
   const coolingDown = () => now() < cooldownUntil;
@@ -118,12 +126,26 @@ export function createRpc(o: RpcOptions) {
     return parseRetryAfter(r.headers?.get?.("retry-after") ?? null, now()) ?? 0;
   }
   async function once<T>(method: string, params: unknown[]): Promise<T> {
-    stats.requests++;
     const t0 = now();
+    if (o.heliusBudget != null) {
+      resetQuota(t0);
+      stats.dailyEstimatedCredits = quotaUsed;
+      // Conservative archival charge estimate. Leave headroom for dashboard/API usage.
+      const cost = method === "getAccountInfo" ? 1 : 10;
+      if (quotaUsed + cost > o.heliusBudget) {
+        stats.lastLocalBudgetLimitAt = t0;
+        startCooldown("rate_limited", (quotaDate + 1) * dayMs - t0);
+        stats.cooldownReason = "local_free_budget";
+        throw new RpcLimited(429, cooldownUntil);
+      }
+      quotaUsed += cost;
+      stats.dailyEstimatedCredits = quotaUsed;
+    }
+    stats.requests++;
     let r: Response;
     try {
       r = await doFetch(o.url, {
-        method: "POST", headers: { "content-type": "application/json" },
+        method: "POST", redirect: "error", headers: { "content-type": "application/json" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
@@ -181,7 +203,7 @@ export function createRpc(o: RpcOptions) {
   return { rpc, stats, coolingDown, cooldownUntil: () => cooldownUntil, queueLength: () => queue.length };
 }
 
-const client = createRpc({ url: config.solanaRpcUrl, maxRps: config.rpcMaxRps, timeoutMs: config.rpcTimeoutMs, maxQueue: 100 });
+const client = createRpc({ url: config.solanaRpcUrl, maxRps: config.rpcMaxRps, timeoutMs: config.rpcTimeoutMs, maxQueue: 100, heliusBudget: config.heliusPrimary ? 20_000 : undefined });
 export const rpc = client.rpc;
 export const rpcStats = client.stats;
 export const rpcCoolingDown = client.coolingDown;
