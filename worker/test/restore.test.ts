@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Store, marketId } from "../src/store.ts";
-import { restoredMarket, restoreMarkets } from "../src/restore.ts";
+import { restoredMarket, restoreMarkets, createOnDemandChartMarkets } from "../src/restore.ts";
 
 const addr = "11111111111111111111111111111111";
 const mint = "22222222222222222222222222222222";
@@ -66,4 +66,66 @@ test("restart recovery: only a newly observed upstream swap restores a live feed
     trader: null, reserveQuoteAfter: 31, reserveBaseAfter: 29_000_000 });
   assert.equal(restored.tradeFeed, "live"); assert.equal(restored.stateUpdatedAt, Date.parse(stamp) + 1_000);
   assert.equal(store.tapes.get(restored.id)?.length, 1);
+});
+
+const publicCatalog = JSON.stringify({ url: "https://abcdefghijklmnopqrst.supabase.co", publicKey: "sb_publishable_" + "a".repeat(30) });
+test("old chart lookup uses public market RLS, matches exact id and never restores execution state", async () => {
+  const id = row().id;
+  let requests = 0;
+  const lookup = createOnDemandChartMarkets({ configuration: publicCatalog,
+    fetch: async (u, init) => {
+      requests++;
+      const req = new Request(u, init);
+      assert.equal(new URL(req.url).pathname, "/rest/v1/markets");
+      assert.equal(new URL(req.url).searchParams.get("id"), "eq." + id);
+      assert.equal(new URL(req.url).searchParams.get("limit"), "1");
+      assert.equal(req.headers.get("apikey"), "sb_publishable_" + "a".repeat(30));
+      assert.equal(req.headers.get("authorization"), null);
+      assert.equal(init?.redirect, "error");
+      return Response.json([row()]);
+    } });
+  assert.equal(await lookup.get("malformed"), null);
+  const [a, b] = await Promise.all([lookup.get(id), lookup.get(id)]);
+  assert.equal(requests, 1);
+  assert.equal(a?.id, id);
+  assert.equal(a, b);
+  assert.equal(a?.priceQuote, null);
+  assert.equal(a?.reserveQuote, null);
+  assert.equal(a?.stateUpdatedAt, null);
+  assert.equal(a?.tradeFeed, "unavailable");
+  assert.equal(await lookup.get(id), a);
+  assert.equal(requests, 1);
+});
+
+test("market catalogue refuses invalid hosts/privileged keys and does not treat provider errors as absent", async () => {
+  const id = row().id;
+  for (const body of [{ markets: [row()] }, [row({ id: "different" })]]) {
+    const lookup = createOnDemandChartMarkets({ configuration: publicCatalog, fetch: async () => Response.json(body) });
+    assert.equal(await lookup.get(id), null);
+    assert.equal(lookup.definitelyMissing(id), false);
+  }
+  const none = createOnDemandChartMarkets({ configuration: publicCatalog, fetch: async () => Response.json([]) });
+  assert.equal(await none.get(id), null);
+  assert.equal(none.definitelyMissing(id), true);
+  const unsafe = createOnDemandChartMarkets({ configuration: publicCatalog.replace("sb_publishable_", "sb_secret_"),
+    fetch: async () => { throw new Error("unexpected request"); } });
+  assert.equal(unsafe.enabled, false);
+  assert.equal(await unsafe.get(id), null);
+});
+
+test("public catalogue honors Retry-After across all cold markets", async () => {
+  let now = 1_000_000, hits = 0;
+  const lookup = createOnDemandChartMarkets({ configuration: publicCatalog, now: () => now, fetch: async () => {
+    hits++;
+    return new Response(null, { status: 429, headers: { "retry-after": "95" } });
+  } });
+  const id = row().id;
+  assert.equal(await lookup.get(id), null);
+  now += 90_000;
+  assert.equal(await lookup.get(id), null);
+  assert.equal(hits, 1);
+  assert.equal(lookup.definitelyMissing(id), false);
+  now += 6_000;
+  assert.equal(await lookup.get(id), null);
+  assert.equal(hits, 2);
 });
