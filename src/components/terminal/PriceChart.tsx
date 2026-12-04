@@ -248,7 +248,10 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     if (h.state === "loading") return { tone: "ok", text: h.support?.detail ?? "Loading recent swaps from Solana…" };
     // Connection state and history coverage are separate facts: a connected live feed doesn't make loaded history complete.
     const mode = streaming ? "Live feed connected" : h.live?.state === "reconnecting" || h.live?.state === "subscribing" ? "Connecting live feed · polling" : "Polling (no live feed)";
-    const cov = h.coverage === "complete" ? "history complete" : "history partial";
+    // Live coverage is reported as before; archived ranges are disclosed apart, with no continuity claimed between them.
+    const ar = h.archive?.ranges ?? [];
+    const cov = (h.coverage === "complete" ? (ar.length ? "recent history complete" : "history complete") : "history partial")
+      + (ar.length ? ` · ${h.archive?.swaps ?? 0} archived swaps in ${ar.length} verified range${ar.length > 1 ? "s" : ""} (gaps between ranges not covered)` : "");
     const scanning = h.state === "partial" && (h.pendingTransactions ?? 0) > 0
       ? ` · loading ${h.backfill?.state === "in_progress" ? "older history" : "swaps"} (${h.pendingTransactions} left)` : h.state === "partial" ? " · incomplete coverage" : "";
     const gaps = [h.rejectedEvents ? `${h.rejectedEvents} rejected` : "", h.missingTransactions ? `${h.missingTransactions} missing` : "", h.transportFailedTransactions ? `${h.transportFailedTransactions} failed` : ""].filter(Boolean).join(" · ");

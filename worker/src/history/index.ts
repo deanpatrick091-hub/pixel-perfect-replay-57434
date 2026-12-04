@@ -1,6 +1,7 @@
 import { config } from "../config.ts";
 import { createLiveLogs } from "./liveLogs.ts";
 import { createHistoryService } from "./service.ts";
+import { restArchiveSource } from "./archive.ts";
 import { rpc, rpcCoolingDown, rpcCooldownUntil, rpcStats } from "./rpc.ts";
 
 // Wiring: one shared RPC budget, one live-hint socket for viewed curves, one history cache.
@@ -18,6 +19,7 @@ svc = createHistoryService({
   rpc, coolingDown: rpcCoolingDown, cooldownUntil: rpcCooldownUntil,
   onChange: (id) => changeListeners.forEach((f) => f(id)),
   live: config.wsEnabled ? live : undefined,
+  archive: config.historyArchiveUrl && config.historyArchiveKey ? restArchiveSource(config.historyArchiveUrl, config.historyArchiveKey) : undefined,
 });
 
 if (config.wsEnabled) setInterval(() => live.setWanted(svc.viewedCurves()), 3_000).unref();

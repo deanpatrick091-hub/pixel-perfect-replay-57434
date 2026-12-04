@@ -6,6 +6,7 @@ import { PublicKey } from "@solana/web3.js";
 import { PoolInvalid, verifyPoolAccount, extractPumpSwapSwaps, type VerifiedPool } from "./pumpSwapEvents.ts";
 import { marketId, type Market } from "../store.ts";
 import { extractPumpSwapLogSwaps } from "./logEvents.ts";
+import { mergeForChart, validateArchive, type ArchiveSource, type ValidatedArchive } from "./archive.ts";
 
 // Read-only chart history for viewed Pump.fun curves, from public Solana RPC.
 // Kept entirely separate from the Store: it never touches executable state, quotes or paper orders.
@@ -38,6 +39,7 @@ export const MAX_DONE_SIGS = 3_000;
 const MAX_ENTRIES = 40;
 export const VIEW_MS = 35_000;         // a market counts as viewed this long after its last history poll
 const MAX_AGAIN = 4;
+const ARCHIVE_RETRY_MS = 60_000;
 
 export type HistoryState = "ok" | "partial" | "empty" | "loading" | "rate_limited" | "unavailable" | "unsupported" | "unknown_market";
 export type Coverage = "in_progress" | "complete" | "incomplete";
@@ -64,6 +66,7 @@ interface Entry {
   live: { hints: number; swaps: number; lastHintAt: number | null; hintToChartMs: number | null; chainToChartMs: number | null; samples: number[];
     logSwaps: number; logConfirmed: number; logMismatch: number; logFallback: number; logExpired: number; chainSamples: number[] };
   verified: number;
+  archive: { state: "loading" | "ok" | "unavailable"; data: ValidatedArchive | null; error: string | null; at: number } | null;
   inflight: Promise<void> | null; again: boolean; lastUsed: number; version: number; built: { version: number; builder: CandleBuilder } | null;
 }
 
@@ -75,6 +78,8 @@ export interface HistoryDeps {
   later?: (fn: () => void, ms: number) => void;
   onChange?: (marketId: string) => void;
   live?: LiveView;
+  /** Optional read-only archive of recovered finalized swaps (chart only; off unless configured). */
+  archive?: ArchiveSource;
 }
 
 /** Why a market can't be charted: venue, quote currency and chain/identity are distinct from (pending/failed) on-chain pool verification. */
@@ -137,7 +142,7 @@ export function createHistoryService(deps: HistoryDeps) {
       e = undefined;
     }
     if (!e) {
-      e = { marketId: m.id, curve: m.address, mint: m.mint, kind: m.kind, pool: null, poolError: null, sigs: new Map(), open: new Set(), swaps: new Map(), newestSig: null, scan: null,
+      e = { marketId: m.id, curve: m.address, mint: m.mint, kind: m.kind, pool: null, poolError: null, archive: null, sigs: new Map(), open: new Set(), swaps: new Map(), newestSig: null, scan: null,
         back: { state: "waiting", before: null, listed: 0, floorTs: null, oldestTs: null },
         highRank: 0, lowRank: 0, scanned: 0, nonSwapTx: 0, failedTx: 0, rejectedEvents: 0, missingTx: 0, transportFailedTx: 0, droppedTx: 0, scanGaps: 0,
         trimmedSwaps: 0, trimmedBeforeTs: null, lastRpcAt: null, lastDataAt: null, scanDoneAt: null, completedAt: null, attemptedAt: 0,
@@ -479,10 +484,24 @@ export function createHistoryService(deps: HistoryDeps) {
   function builderFor(e: Entry) {
     if (e.built?.version === e.version) return e.built.builder;
     const b = new CandleBuilder(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-    orderSwaps([...e.swaps.values()]).forEach((s, i) =>
+    const { live, archived } = mergeForChart([...e.swaps.values()], e.pool && e.archive?.data ? e.archive.data : null);
+    // Archived ranks sit below every live rank; within a slot finalized transactionIndex decides (slots never straddle).
+    const merged: RankedSwap[] = [...archived.map((a, i) => ({ ...a, rank: -1e12 + i })), ...live];
+    orderSwaps(merged).forEach((s, i) =>
       b.add({ id: String(i).padStart(10, "0"), ts: s.blockTime * 1000, price: s.price, baseQty: s.baseQty, quoteQty: s.quoteQty, side: s.side }));
     e.built = { version: e.version, builder: b };
     return b;
+  }
+
+  function loadArchive(e: Entry) {
+    const pool = e.pool!; const src = deps.archive!;
+    e.archive = { state: "loading", data: null, error: null, at: now() };
+    src.load(pool.address, e.mint).then((raw) => {
+      if (e.pool !== pool) return;
+      e.archive = { state: "ok", data: validateArchive(pool.address, e.mint, raw), error: null, at: now() };
+    }, (err) => {
+      e.archive = { state: "unavailable", data: null, error: err instanceof Error ? err.message : String(err), at: now() };
+    }).finally(() => { e.version++; deps.onChange?.(e.marketId); });
   }
 
   /** Coherent snapshot of cached history; kicks off a deduplicated background refresh when due. */
@@ -497,10 +516,12 @@ export function createHistoryService(deps: HistoryDeps) {
     const cooling = deps.coolingDown();
     if (want && !cooling) kick(e);
     const blockedByCooldown = want && cooling;
+    if (deps.archive && e.kind === "amm" && e.pool && (!e.archive || (e.archive.state === "unavailable" && now() - e.archive.at > ARCHIVE_RETRY_MS))) loadArchive(e);
     const candles = builderFor(e).candles(intervalSec);
     const used = candles.reduce((n, c) => n + c.buys + c.sells, 0);
     let oldest: number | null = null, newest: number | null = null;
-    for (const s of e.swaps.values()) { if (oldest == null || s.blockTime < oldest) oldest = s.blockTime; if (newest == null || s.blockTime > newest) newest = s.blockTime; }
+    const arch = e.pool && e.archive?.data ? e.archive.data : null;
+    for (const s of [...e.swaps.values(), ...(arch?.swaps ?? [])]) { if (oldest == null || s.blockTime < oldest) oldest = s.blockTime; if (newest == null || s.blockTime > newest) newest = s.blockTime; }
     const pend = e.open.size + (e.scan ? e.scan.rows.length : 0);
     const gaps = gapCount(e);
     const coverage: Coverage = !e.scanDoneAt || e.scan || pend || e.back.state === "in_progress" ? "in_progress" : gaps || e.rejectedEvents ? "incomplete" : "complete";
@@ -528,6 +549,12 @@ export function createHistoryService(deps: HistoryDeps) {
       marketKind: e.kind, support, poolVerified: e.kind === "amm" ? !!e.pool : undefined,
       source: e.kind === "amm" ? "solana-rpc:pumpswap-buy-sell-event" : "solana-rpc:pump-trade-event",
       state, coverage, refreshing: !!e.inflight, candles, swaps: used, version: e.version, instance,
+      archive: !deps.archive || e.kind !== "amm" ? { state: "off" as const } : {
+        state: e.archive?.state ?? "waiting_pool", source: deps.archive.name, error: e.archive?.error ?? null,
+        // Separately bounded verified ranges; nothing is claimed between them or between them and live coverage.
+        ranges: arch?.ranges ?? [], swaps: arch?.swaps.length ?? 0,
+        rejectedRanges: arch?.rejectedRanges ?? [], rejectedRows: arch?.rejectedRows ?? 0,
+      },
       provisionalSwaps: [...e.swaps.values()].filter((w) => w.provisional).length,
       lastRateLimitAt: e.failure?.kind === "rate_limited" ? e.failure.at : null, lastSuccessAt: e.lastRpcAt, lastDataAt: e.lastDataAt, completedAt: e.completedAt, error, failureAt: e.failure?.at ?? null, retryAt,
       scannedTransactions: e.scanned, pendingTransactions: pend,
@@ -548,5 +575,5 @@ export function createHistoryService(deps: HistoryDeps) {
     };
   }
 
-  return { history, hint, catchUp, viewedCurves, stats, _inflight: (id: string) => cache.get(id)?.inflight ?? null };
+  return { history, _archiveLoaded: (id: string) => cache.get(id)?.archive?.state !== "loading", hint, catchUp, viewedCurves, stats, _inflight: (id: string) => cache.get(id)?.inflight ?? null };
 }

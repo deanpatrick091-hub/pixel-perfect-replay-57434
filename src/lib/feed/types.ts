@@ -47,6 +47,8 @@ export interface ChartHistory {
   market: string; tf: string; source: string; marketKind?: "curve" | "amm"; poolVerified?: boolean; support?: { status: string; detail: string | null }; delivery?: "polled" | "live+polled"; state: HistoryState; refreshing?: boolean; candles: Candle[]; swaps: number;
   /** Swaps decoded from the live notification's PumpSwap logs, awaiting their transaction check. */
   provisionalSwaps?: number;
+  /** Recovered finalized swaps from separately verified bounded ranges (chart only; never quotes or execution). */
+  archive?: { state: string; swaps?: number; ranges?: { startTs: number; endTs: number; swaps: number }[] };
   /** Worker process id: same instance + newer version = authoritative revision, not a restart. */
   instance?: string;
   version?: number; lastRateLimitAt?: number | null;

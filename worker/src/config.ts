@@ -21,6 +21,10 @@ export const config = {
   wsEnabled: env.SOLANA_WS_ENABLED !== "false",
   wsMaxSubs: Number(env.SOLANA_WS_MAX_SUBS ?? 5),
   workerId: env.WORKER_ID ?? "primary",
+  // Optional read-only archive of recovered finalized swaps (chart only). Off unless both are set; the key is the
+  // backend's publishable (anon) key, reading through a public SELECT policy. Never a write credential.
+  historyArchiveUrl: env.HISTORY_ARCHIVE_URL || null,
+  historyArchiveKey: env.HISTORY_ARCHIVE_PUBLISHABLE_KEY || null,
 };
 
 export const runtime = { tradesRejected: null as string | null };
