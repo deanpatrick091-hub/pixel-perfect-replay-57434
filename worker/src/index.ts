@@ -7,10 +7,12 @@ import { startSolUsd, solUsd, solUsdFresh, solUsdStats } from "./solusd.ts";
 import { pairsAt, tokenPairs, dexStats } from "./dexscreener.ts";
 import { push, ingestStats } from "./ingest.ts";
 import { historyStats } from "./history/index.ts";
+import { createHeliusCanary } from "./history/heliusCanary.ts";
 import { restoreMarkets } from "./restore.ts";
 import { pickDestination } from "./destination.ts";
 
 const store = new Store();
+const heliusCanary = createHeliusCanary({ endpoint: process.env.HELIUS_CANARY_RPC_URL });
 const pump = new PumpPortalAdapter();
 const subscribed: string[] = []; // mints, oldest first
 let viewing = new Set<string>();
@@ -52,7 +54,7 @@ function status() {
     feed: { upstream: upstreamConnected ? "connected" : "reconnecting", ...pump.stats() },
     trackedMarkets: store.markets.size, duplicateSwaps: store.dupes, viewers: server.clientCount(),
     solUsd: { price: solUsd.price, source: solUsd.source, updatedAt: solUsd.updatedAt, fresh: solUsdFresh(), ...solUsdStats },
-    dexscreener: dexStats, chartHistory: { ...historyStats(), rpcUrl: publicRpcOrigin(config.solanaRpcUrl) }, ingest: { ...ingestStats, configured: !!(config.ingestUrl && config.ingestSecret) },
+    dexscreener: dexStats, chartHistory: { ...historyStats(), rpcUrl: publicRpcOrigin(config.solanaRpcUrl), heliusCanary: heliusCanary.status() }, ingest: { ...ingestStats, configured: !!(config.ingestUrl && config.ingestSecret) },
     coverage: coverage(),
   };
 }
@@ -178,4 +180,5 @@ setInterval(() => push(store, {
   coverage: coverage(), stats: status(),
 }), 10_000).unref();
 
+void heliusCanary.start();
 log("info", "worker started", { tradeSubs: tradeSubsEnabled(), ingest: !!config.ingestUrl, publicUrl: config.publicUrl });
