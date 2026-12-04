@@ -39,6 +39,10 @@ export const MAX_DONE_SIGS = 3_000;
 const MAX_ENTRIES = 40;
 export const VIEW_MS = 35_000;         // a market counts as viewed this long after its last history poll
 const MAX_AGAIN = 4;
+// One bounded full-block read can verify many known signatures on busy pools; keep it rare on free RPC.
+export const DENSE_SLOT_MIN = 6;
+const DENSE_SLOT_COOLDOWN_MS = 12_000;
+const DENSE_SLOT_MAX_MATCHES = 64;
 const ARCHIVE_RETRY_MS = 60_000;
 
 export type HistoryState = "ok" | "partial" | "empty" | "loading" | "rate_limited" | "unavailable" | "unsupported" | "unknown_market";
@@ -54,6 +58,7 @@ interface SigRow { signature: string; slot: number; err: unknown; blockTime: num
 
 interface Entry {
   marketId: string; curve: string; mint: string; kind: Market["kind"]; pool: VerifiedPool | null; poolError: string | null;
+  denseSlotsTried: Set<number>;
   sigs: Map<string, SigMeta>; open: Set<SigMeta>; swaps: Map<string, RankedSwap>;
   newestSig: string | null;
   scan: { until: string | null; before: string | null; rows: SigRow[] } | null;
@@ -132,7 +137,8 @@ export function createHistoryService(deps: HistoryDeps) {
   // Distinguishes this process's own revisions (authoritative) from a restarted worker's rebuilt snapshot.
   const instance = `${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const byCurve = new Map<string, Entry>();
-  const stats = { refreshes: 0, failures: 0, swapsDecoded: 0, liveHints: 0, liveSwaps: 0, entries: () => cache.size };
+  let denseSlotLastAt = -Infinity;
+  const stats = { refreshes: 0, failures: 0, swapsDecoded: 0, denseSlotReads: 0, denseSlotVerified: 0, liveHints: 0, liveSwaps: 0, entries: () => cache.size };
 
   function entry(m: Market): Entry {
     let e = cache.get(m.id);
@@ -142,7 +148,7 @@ export function createHistoryService(deps: HistoryDeps) {
       e = undefined;
     }
     if (!e) {
-      e = { marketId: m.id, curve: m.address, mint: m.mint, kind: m.kind, pool: null, poolError: null, archive: null, sigs: new Map(), open: new Set(), swaps: new Map(), newestSig: null, scan: null,
+      e = { marketId: m.id, curve: m.address, mint: m.mint, kind: m.kind, pool: null, poolError: null, archive: null, denseSlotsTried: new Set(), sigs: new Map(), open: new Set(), swaps: new Map(), newestSig: null, scan: null,
         back: { state: "waiting", before: null, listed: 0, floorTs: null, oldestTs: null },
         highRank: 0, lowRank: 0, scanned: 0, nonSwapTx: 0, failedTx: 0, rejectedEvents: 0, missingTx: 0, transportFailedTx: 0, droppedTx: 0, scanGaps: 0,
         trimmedSwaps: 0, trimmedBeforeTs: null, lastRpcAt: null, lastDataAt: null, scanDoneAt: null, completedAt: null, attemptedAt: 0,
@@ -328,44 +334,95 @@ export function createHistoryService(deps: HistoryDeps) {
       e.lastRpcAt = now();
       // Not yet available on this node (common right after a live hint), or no block time yet: retry, never mark processed.
       if (tx == null || typeof tx.blockTime !== "number") { retryLater(e, s, "null"); continue; }
-      finish(e, s);
-      e.scanned++;
-      const r = e.pool ? extractPumpSwapSwaps(tx, s.signature, e.pool) : extractSwaps(tx, s.signature, e.curve, e.mint);
-      e.rejectedEvents += r.rejectedEvents;
-      if (r.reason === "failed_tx") e.failedTx++;
-      else if (!r.swaps.length) e.nonSwapTx++;
-      // Verified events replace any provisional log-decoded swaps of this transaction.
-      const prov = [...e.swaps.values()].filter((w) => w.provisional && w.signature === s.signature);
-      if (prov.length) {
-        for (const w of prov) e.swaps.delete(w.id);
-        const same = prov.length === r.swaps.length && prov.every((w, k) => w.side === r.swaps[k].side && w.baseQty === r.swaps[k].baseQty && w.quoteQty === r.swaps[k].quoteQty);
-        if (same) e.live.logConfirmed++; else { e.live.logMismatch++; log("warn", "log-decoded swap differed from verified transaction", { market: e.marketId, sig: s.signature }); }
-        e.version++;
-        if (!r.swaps.length) deps.onChange?.(e.marketId);
-      }
-      let added = 0;
-      for (const w of r.swaps) {
-        if (e.swaps.has(w.id)) continue;
-        e.swaps.set(w.id, { ...w, rank: s.rank, txIndex: s.txIndex });
-        added++; e.verified++;
-      }
-      if (added) {
-        e.version++; e.lastDataAt = now(); stats.swapsDecoded += added;
-        if (s.hintAt != null && !prov.length) {
-          e.live.swaps += added; stats.liveSwaps += added;
-          e.live.hintToChartMs = now() - s.hintAt;
-          e.live.chainToChartMs = now() - r.swaps[0].blockTime * 1000;
-          e.live.samples.push(e.live.hintToChartMs);
-          if (e.live.samples.length > 50) e.live.samples.shift();
-        }
-        trimSwaps(e);
-        deps.onChange?.(e.marketId);
-      }
+      acceptTransaction(e, s, tx);
     }
   }
 
+  // Both paths run the identical venue/pool/event validator and reconciliation logic.
+  function acceptTransaction(e: Entry, s: SigMeta, tx: any) {
+    finish(e, s);
+    e.scanned++;
+    const r = e.pool ? extractPumpSwapSwaps(tx, s.signature, e.pool) : extractSwaps(tx, s.signature, e.curve, e.mint);
+    e.rejectedEvents += r.rejectedEvents;
+    if (r.reason === "failed_tx") e.failedTx++;
+    else if (!r.swaps.length) e.nonSwapTx++;
+    // Verified events replace any provisional log-decoded swaps of this transaction.
+    const prov = [...e.swaps.values()].filter((w) => w.provisional && w.signature === s.signature);
+    if (prov.length) {
+      for (const w of prov) e.swaps.delete(w.id);
+      const same = prov.length === r.swaps.length && prov.every((w, k) => w.side === r.swaps[k].side && w.baseQty === r.swaps[k].baseQty && w.quoteQty === r.swaps[k].quoteQty);
+      if (same) e.live.logConfirmed++; else { e.live.logMismatch++; log("warn", "log-decoded swap differed from verified transaction", { market: e.marketId, sig: s.signature }); }
+      e.version++;
+      if (!r.swaps.length) deps.onChange?.(e.marketId);
+    }
+    let added = 0;
+    for (const w of r.swaps) {
+      if (e.swaps.has(w.id)) continue;
+      e.swaps.set(w.id, { ...w, rank: s.rank, txIndex: s.txIndex });
+      added++; e.verified++;
+    }
+    if (added) {
+      e.version++; e.lastDataAt = now(); stats.swapsDecoded += added;
+      if (s.hintAt != null && !prov.length) {
+        e.live.swaps += added; stats.liveSwaps += added;
+        e.live.hintToChartMs = now() - s.hintAt;
+        e.live.chainToChartMs = now() - r.swaps[0].blockTime * 1000;
+        e.live.samples.push(e.live.hintToChartMs);
+        if (e.live.samples.length > 50) e.live.samples.shift();
+      }
+      trimSwaps(e);
+      deps.onChange?.(e.marketId);
+    }
+  }
+
+  async function decodeDenseSlot(e: Entry) {
+    if (liveReady(e) || now() - denseSlotLastAt < DENSE_SLOT_COOLDOWN_MS) return;
+    const eligible = new Map<number, SigMeta[]>();
+    const at = now();
+    for (const s of e.open) {
+      if (s.busy || s.prio === 0 || s.nextTryAt > at || !Number.isSafeInteger(s.slot) || s.slot <= 0 || e.denseSlotsTried.has(s.slot)) continue;
+      const list = eligible.get(s.slot) ?? [];
+      if (list.length < DENSE_SLOT_MAX_MATCHES) list.push(s);
+      eligible.set(s.slot, list);
+    }
+    const pair = [...eligible.entries()]
+      .filter(([, known]) => known.length >= DENSE_SLOT_MIN)
+      .sort(([a], [b]) => b - a)[0];
+    if (!pair) return;
+    const [slot, known] = pair;
+    denseSlotLastAt = at; // global guard, claimed before the await across concurrent viewers
+    e.denseSlotsTried.add(slot);
+    if (e.denseSlotsTried.size > 100) e.denseSlotsTried.delete(e.denseSlotsTried.values().next().value!);
+    for (const s of known) s.busy = true;
+    stats.denseSlotReads++;
+    try {
+      const block = await deps.rpc<any>("getBlock", [slot, { encoding: "json", commitment: "confirmed", transactionDetails: "full", maxSupportedTransactionVersion: 1, rewards: false }], 2);
+      e.lastRpcAt = now();
+      if (!Number.isSafeInteger(block?.blockTime) || !Array.isArray(block?.transactions)) return;
+      const candidates = new Map(known.map((s) => [s.signature, s]));
+      for (const [txIndex, tx] of block.transactions.entries()) {
+        const signature = tx?.transaction?.signatures?.[0];
+        const s = candidates.get(signature);
+        if (!s || !tx?.meta || !Array.isArray(tx.transaction?.message?.accountKeys)) continue;
+        candidates.delete(signature);
+        // Don't resolve obviously incomplete rows; leave them for normal per-signature verification.
+        if (tx.meta.err == null && (!Array.isArray(tx.meta.innerInstructions) ||
+          (tx.transaction.message.addressTableLookups?.length && (!Array.isArray(tx.meta.loadedAddresses?.writable) || !Array.isArray(tx.meta.loadedAddresses?.readonly))))) continue;
+        s.txIndex = txIndex;
+        acceptTransaction(e, s, { ...tx, slot, blockTime: block.blockTime });
+        stats.denseSlotVerified++;
+      }
+    } catch (err) {
+      if (isBackoff(err)) throw err;  // don't route around or mask a provider cooldown
+      // An unavailable/skipped block falls back to the original individual transaction work.
+    } finally {
+      for (const s of known) s.busy = false;
+    }
+  }
+
+  const historyFullyScanned = (e: Entry) => e.back.state === "done_start" && gapCount(e) === 0 && e.rejectedEvents === 0 && !e.archive?.data?.ranges.length;
   const gapCount = (e: Entry) => e.missingTx + e.transportFailedTx + e.droppedTx + e.scanGaps + e.trimmedSwaps;
-  const scanDue = (e: Entry) => !!e.scan || !e.scanDoneAt || now() - e.scanDoneAt >= TTL_MS || !e.newestSig;
+  const scanDue = (e: Entry) => !!e.scan || !e.scanDoneAt || now() - e.scanDoneAt >= TTL_MS;
   const viewed = (e: Entry) => now() - e.lastUsed < VIEW_MS;
 
   async function refreshOnce(e: Entry) {
@@ -381,11 +438,12 @@ export function createHistoryService(deps: HistoryDeps) {
       }
       await decodeTransactions(e, 0, 10);                 // live hints first
       if (scanDue(e)) await scanSignatures(e);            // newest signatures (gap-safe catch-up)
+      await decodeDenseSlot(e);
       await decodeTransactions(e, 1, TX_PER_REFRESH);     // live > recent (newest first: first visible candles)
       await decodeTransactions(e, 2, BACKFILL_TX_PER_REFRESH); // then a bounded slice of older backfill
       if (backfillDue(e)) await backfillPage(e);          // progressively list older signatures
       e.failure = null;
-      if (!e.scan && e.open.size === 0 && e.back.state !== "in_progress" && gapCount(e) === 0 && e.rejectedEvents === 0) e.completedAt = now();
+      if (!e.scan && e.open.size === 0 && historyFullyScanned(e)) e.completedAt = now();
     } catch (err) {
       stats.failures++;
       if (err instanceof PoolInvalid) e.poolError = err.message;
@@ -524,8 +582,7 @@ export function createHistoryService(deps: HistoryDeps) {
     const arch = e.pool && e.archive?.data ? e.archive.data : null;
     for (const s of [...e.swaps.values(), ...(arch?.swaps ?? [])]) { if (oldest == null || s.blockTime < oldest) oldest = s.blockTime; if (newest == null || s.blockTime > newest) newest = s.blockTime; }
     const pend = e.open.size + (e.scan ? e.scan.rows.length : 0);
-    const gaps = gapCount(e);
-    const coverage: Coverage = !e.scanDoneAt || e.scan || pend || e.back.state === "in_progress" ? "in_progress" : gaps || e.rejectedEvents || arch?.ranges.length ? "incomplete" : "complete";
+    const coverage: Coverage = !e.scanDoneAt || e.scan || pend || e.back.state === "in_progress" ? "in_progress" : historyFullyScanned(e) ? "complete" : "incomplete";
     const retryAt = cooling && (blockedByCooldown || e.failure?.kind === "rate_limited") ? (deps.cooldownUntil?.() ?? null) : null;
     let state: HistoryState;
     let error: string | null = e.failure?.message ?? null;
@@ -557,7 +614,7 @@ export function createHistoryService(deps: HistoryDeps) {
         rejectedRanges: arch?.rejectedRanges ?? [], rejectedRows: arch?.rejectedRows ?? 0,
       },
       provisionalSwaps: [...e.swaps.values()].filter((w) => w.provisional).length,
-      lastRateLimitAt: e.failure?.kind === "rate_limited" ? e.failure.at : null, lastSuccessAt: e.lastRpcAt, lastDataAt: e.lastDataAt, completedAt: e.completedAt, error, failureAt: e.failure?.at ?? null, retryAt,
+      lastRateLimitAt: e.failure?.kind === "rate_limited" ? e.failure.at : null, lastSuccessAt: e.lastRpcAt, lastDataAt: e.lastDataAt, completedAt: coverage === "complete" ? e.completedAt : null, error, failureAt: e.failure?.at ?? null, retryAt,
       scannedTransactions: e.scanned, pendingTransactions: pend,
       missingTransactions: e.missingTx, transportFailedTransactions: e.transportFailedTx, droppedTransactions: e.droppedTx,
       scanGaps: e.scanGaps, trimmedSwaps: e.trimmedSwaps, trimmedBeforeTs: e.trimmedBeforeTs,
