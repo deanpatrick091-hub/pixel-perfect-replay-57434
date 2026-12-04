@@ -33,13 +33,19 @@ function Terminal() {
 
   useEffect(() => {
     if (!feed.workerUrl) return;
+    let cancelled = false;
     setLoaded("loading");
-    feed.loadMarket(marketId).then((m) => setLoaded(m ? "ok" : "missing"));
+    void feed.loadMarket(marketId).then((m) => {
+      if (!cancelled) setLoaded(m ? "ok" : "missing");
+    }).catch(() => {
+      if (!cancelled) setLoaded("loading");
+    });
+    return () => { cancelled = true; };
   }, [marketId, feed.workerUrl, feed]);
 
   const m = feed.markets.get(marketId);
-  if (feed.status === "setup") return <SetupState reason={feed.setupReason} />;
   if (!m) {
+    if (feed.status === "setup") return <SetupState reason={feed.setupReason} />;
     return (
       <div className="grid h-full place-items-center p-6 text-sm text-muted-foreground">
         {loaded === "missing" ? "This market isn't tracked by the live service (it may have been evicted or never observed)." : "Loading market…"}
@@ -83,6 +89,13 @@ function Terminal() {
         </div>
       </div>
 
+      {feed.status !== "connected" && (
+        <div role="status" className="border-b border-border bg-paper px-3 py-1.5 text-xs text-paper-foreground">
+          {feed.status === "setup" ? `Offline · ${feed.setupReason}` : feed.status === "stale" ? "Market feed is stale." : "Market feed reconnecting."}
+          {" "}Showing last received market data and available chart history. Paper orders paused until live data resumes.
+        </div>
+      )}
+
       {m.status === "migrated" && (
         <div className="flex items-center gap-2 border-b border-border bg-paper px-3 py-1.5 text-xs text-paper-foreground">
           This bonding curve completed and migrated. Its history stays here; new trading happens on the destination pool.
@@ -103,7 +116,7 @@ function Terminal() {
           <PriceChart marketId={m.id} quoteCcy={m.quoteCcy} tick={tape[0]?.receivedAt ?? 0} liveTrades={m.tradeFeed === "live"} headerPrice={m.priceQuote} headerAt={m.stateUpdatedAt} headerSource={m.quoteModel === "cpmm_reserves" ? "DEX Screener pool price" : "curve reserves"} />
         </div>
         <aside className={cn("scroll-thin overflow-y-auto border-border lg:row-span-2", mobileTab !== "trade" && "hidden lg:block")}>
-          <OrderTicket m={m} reference={feed.reference} />
+          <OrderTicket m={m} reference={feed.reference} feedConnected={feed.status === "connected"} />
         </aside>
         <div className={cn("flex min-h-0 flex-col border-border lg:border-r", mobileTab !== "tape" && "hidden lg:flex")}>
           <div className="flex items-center gap-2 border-b border-border px-2 py-1 text-xs">
@@ -116,7 +129,7 @@ function Terminal() {
                 <tr><th className="px-2 py-1 font-normal">Age</th><th className="font-normal">Side</th><th className="text-right font-normal">Price</th><th className="text-right font-normal">{m.symbol}</th><th className="text-right font-normal">{m.quoteCcy}</th><th className="px-2 text-right font-normal">Tx</th></tr>
               </thead>
               <tbody>
-                {tape.length === 0 && <tr><td colSpan={6} className="p-3 text-muted-foreground">{m.tradeFeed === "live" ? "Waiting for the next swap…" : "Live swaps unavailable for this market."}</td></tr>}
+                {tape.length === 0 && <tr><td colSpan={6} className="p-3 text-muted-foreground">{m.tradeFeed === "live" ? "Waiting for the next swap…" : "Trade tape unavailable · read-only chart history loads separately. Pool liquidity is not trade volume."}</td></tr>}
                 {tape.map((t) => (
                   <tr key={t.id} className="row-in border-b border-border/40">
                     <td className="num px-2 py-1 text-muted-foreground">{fmtAge(t.receivedAt)}</td>
@@ -148,7 +161,7 @@ function Stats({ m, u }: { m: MarketSummary; u: ReturnType<typeof marketUsd> }) 
       {cell("24h", <Delta v={s?.["24h"].changePct} />)}
       {cell("Mkt cap", fmtCompact(u.mcapUsd))}
       {cell("FDV", fmtCompact(u.fdvUsd))}
-      {cell("Liquidity", fmtCompact(u.liquidityUsd))}
+      {cell("Pool liquidity", fmtCompact(u.liquidityUsd))}
       {cell("Vol 1h", fmtCompact(u.volUsd("1h")))}
       {cell("B/S 1h", <><span className="text-up">{s?.["1h"].buys ?? 0}</span>/<span className="text-down">{s?.["1h"].sells ?? 0}</span></>)}
       {m.curveProgress != null && cell("Curve", `${(m.curveProgress * 100).toFixed(1)}%`)}

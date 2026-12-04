@@ -277,6 +277,20 @@ export class FeedClient {
     } catch { return null; }
   }
 
+  /** Secondary historical prices only; never combined with the on-chain snapshot or trade tape. */
+  async indexedMinutes(id: string, tf: "1m" | "5m", signal: AbortSignal) {
+    const url = this.workerUrl;
+    if (!url || signal.aborted) return null;
+    try {
+      const q = new URLSearchParams({ market: id, tf });
+      const r = await fetch(`${url}/api/indexed-minutes?${q}`, { signal, cache: "no-store" });
+      if (!r.ok) return null;
+      const j = (await r.json()) as { market: string; tf: string; quoteCcy: string; source: string; candles: import("./types").Candle[]; fetchedAt: number } | null;
+      return this.workerUrl === url && !signal.aborted && j?.market === id && j.tf === tf &&
+        j.quoteCcy === "SOL" && j.source === "GeckoTerminal" && Array.isArray(j.candles) ? j : null;
+    } catch { return null; }
+  }
+
   /** Subscribe to "new verified swaps" nudges for a market (sent over the existing worker socket). */
   onChart = (id: string, f: () => void) => {
     let set = this.chartListeners.get(id);
