@@ -1,4 +1,5 @@
 import http from "node:http";
+import { gzip } from "node:zlib";
 import { WebSocketServer, WebSocket } from "ws";
 import { INTERVALS } from "../../src/lib/market/candles.ts";
 import { config } from "./config.ts";
@@ -85,7 +86,23 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       if (!sec) return json(req, res, 400, { error: "unsupported timeframe" });
       const h = history(store.markets.get(id), id, sec, { retry: u.searchParams.get("retry") === "1" });
       const delivery = (h as { live?: { state: string } }).live?.state === "streaming" ? "live+polled" : "polled";
-      return json(req, res, 200, { market: id, tf, quoteCcy: "SOL", delivery, ...h });
+      const body = { market: id, tf, quoteCcy: "SOL", delivery, ...h };
+      const archive = (h as { archive?: { swaps?: number } }).archive;
+      // Archive candles enlarge repeated live history responses. Compress only that path for browsers.
+      const gzipAccepted = (req.headers["accept-encoding"] ?? "").split(",").some((encoding) =>
+        /^gzip(?:\s*;\s*q=(?:1(?:\.0+)?|0\.\d*[1-9]\d*))?$/i.test(encoding.trim()));
+      if (archive?.swaps && gzipAccepted) {
+        gzip(JSON.stringify(body), { level: 3 }, (err, data) => {
+          if (res.destroyed) return;
+          if (err) { json(req, res, 200, body); return; }
+          cors(req, res);
+          res.setHeader("vary", res.hasHeader("vary") ? "Origin, Accept-Encoding" : "Accept-Encoding");
+          res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "content-encoding": "gzip" });
+          res.end(data);
+        });
+        return;
+      }
+      return json(req, res, 200, body);
     }
     json(req, res, 404, { error: "not found" });
   });
