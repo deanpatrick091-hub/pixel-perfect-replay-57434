@@ -1,4 +1,4 @@
-import { config } from "../config.ts";
+import { config, publicRpcOrigin } from "../config.ts";
 import { createLiveLogs } from "./liveLogs.ts";
 import { createHistoryService } from "./service.ts";
 import { bundledShekelArchive } from "./archive.ts";
@@ -28,5 +28,5 @@ export const history = svc.history;
 export const onHistoryChange = (f: ChangeFn) => { changeListeners.add(f); return () => changeListeners.delete(f); };
 export const historyStats = () => ({
   ...svc.stats, entries: svc.stats.entries(), rpc: rpcStats,
-  liveLogs: config.wsEnabled ? { enabled: true, ...live.stats, url: config.solanaWsUrl.replace(/([?&](api[-_]?key|token)=)[^&]+/i, "$1***") } : { enabled: false },
+  liveLogs: config.wsEnabled ? { enabled: true, ...live.stats, url: publicRpcOrigin(config.solanaWsUrl) } : { enabled: false },
 });

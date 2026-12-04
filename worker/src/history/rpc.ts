@@ -129,7 +129,7 @@ export function createRpc(o: RpcOptions) {
     } catch (err) {
       const timeout = (err as Error)?.name === "TimeoutError" || (err as Error)?.name === "AbortError";
       if (timeout) stats.timeouts++;
-      throw new RpcTransport(timeout ? "timeout" : "network", timeout ? `${method} timed out after ${Math.round(timeoutMs / 1000)}s` : `${method} network error: ${(err as Error)?.message ?? err}`);
+      throw new RpcTransport(timeout ? "timeout" : "network", timeout ? `${method} timed out after ${Math.round(timeoutMs / 1000)}s` : `${method} network error`);
     }
     learnLimit(method, r);
     if (r.status === 429) { stats.limited++; stats.lastLimitedAt = now(); startCooldown("rate_limited", retryAfter(r)); throw new RpcLimited(429, cooldownUntil); }
@@ -143,7 +143,7 @@ export function createRpc(o: RpcOptions) {
         stats.limited++; stats.lastLimitedAt = now(); startCooldown("rate_limited"); throw new RpcLimited(429, cooldownUntil);
       }
       stats.rpcErrors++;
-      throw new RpcError(Number(j.error.code), String(j.error.message));
+      throw new RpcError(Number.isSafeInteger(j.error.code) ? j.error.code : -32000, "provider rejected request");
     }
     stats.ok++;
     const ms = now() - t0;

@@ -1,4 +1,4 @@
-import { config, runtime, tradeSubsEnabled } from "./config.ts";
+import { config, runtime, tradeSubsEnabled, publicRpcOrigin } from "./config.ts";
 import { log } from "./log.ts";
 import { PumpPortalAdapter } from "./adapters/pumpportal.ts";
 import { Store, marketId, type Market } from "./store.ts";
@@ -52,7 +52,7 @@ function status() {
     feed: { upstream: upstreamConnected ? "connected" : "reconnecting", ...pump.stats() },
     trackedMarkets: store.markets.size, duplicateSwaps: store.dupes, viewers: server.clientCount(),
     solUsd: { price: solUsd.price, source: solUsd.source, updatedAt: solUsd.updatedAt, fresh: solUsdFresh(), ...solUsdStats },
-    dexscreener: dexStats, chartHistory: { ...historyStats(), rpcUrl: config.solanaRpcUrl.replace(/([?&](api[-_]?key|token)=)[^&]+/i, "$1***") }, ingest: { ...ingestStats, configured: !!(config.ingestUrl && config.ingestSecret) },
+    dexscreener: dexStats, chartHistory: { ...historyStats(), rpcUrl: publicRpcOrigin(config.solanaRpcUrl) }, ingest: { ...ingestStats, configured: !!(config.ingestUrl && config.ingestSecret) },
     coverage: coverage(),
   };
 }
