@@ -1,17 +1,21 @@
 import { config, runtime, tradeSubsEnabled, publicRpcOrigin } from "./config.ts";
 import { log } from "./log.ts";
 import { PumpPortalAdapter } from "./adapters/pumpportal.ts";
-import { Store, marketId, type Market } from "./store.ts";
+import { Store, CHART_ONLY_MIGRATION, marketId, type Market } from "./store.ts";
 import { startServer } from "./server.ts";
 import { startSolUsd, solUsd, solUsdFresh, solUsdStats } from "./solusd.ts";
 import { pairsAt, tokenPairs, dexStats } from "./dexscreener.ts";
 import { push, ingestStats } from "./ingest.ts";
+import { createMigrationRecovery } from "./history/recoverMigration.ts";
+import { rpc, rpcCoolingDown } from "./history/rpc.ts";
 import { historyStats } from "./history/index.ts";
 import { createHeliusCanary } from "./history/heliusCanary.ts";
 import { restoreMarkets } from "./restore.ts";
 import { pickDestination } from "./destination.ts";
 
 const store = new Store();
+const migrationRecovery = createMigrationRecovery({store,rpc,cooling:rpcCoolingDown,
+  enabled:()=>process.env.ENABLE_VERIFIED_MIGRATION_RECOVERY==="true"&&!tradeSubsEnabled()});
 const heliusCanary = createHeliusCanary({ endpoint: process.env.HELIUS_CANARY_RPC_URL });
 const pump = new PumpPortalAdapter();
 const subscribed: string[] = []; // mints, oldest first
@@ -54,7 +58,7 @@ function status() {
     feed: { upstream: upstreamConnected ? "connected" : "reconnecting", ...pump.stats() },
     trackedMarkets: store.markets.size, duplicateSwaps: store.dupes, viewers: server.clientCount(),
     solUsd: { price: solUsd.price, source: solUsd.source, updatedAt: solUsd.updatedAt, fresh: solUsdFresh(), ...solUsdStats },
-    dexscreener: dexStats, chartHistory: { ...historyStats(), rpcUrl: publicRpcOrigin(config.solanaRpcUrl), heliusCanary: heliusCanary.status() }, ingest: { ...ingestStats, configured: !!(config.ingestUrl && config.ingestSecret) },
+    dexscreener: dexStats, migrationRecovery: migrationRecovery.stats, chartHistory: { ...historyStats(), rpcUrl: publicRpcOrigin(config.solanaRpcUrl), heliusCanary: heliusCanary.status() }, ingest: { ...ingestStats, configured: !!(config.ingestUrl && config.ingestSecret) },
     coverage: coverage(),
   };
 }
@@ -120,7 +124,7 @@ pump.start({
   onMigration(mg) {
     const curve = store.migrate(mg);
     if (curve) resolveDestination(curve);
-    else log("info", "migration for untracked mint", { mint: mg.mint });
+    else { log("info", "migration for untracked mint", { mint: mg.mint }); migrationRecovery.enqueue(mg); }
   },
   onStatus(s) {
     upstreamConnected = s.connected;
@@ -152,7 +156,7 @@ setInterval(async () => {
   ammRefreshing = true;
   try {
   // Viewed pools first, then the least recently refreshed, so the 60-pool round rotates through all active pools.
-  const amms = [...store.markets.values()].filter((m) => m.kind === "amm" && m.status === "active")
+  const amms = [...store.markets.values()].filter((m) => m.kind === "amm" && m.status === "active" && m.stateSource !== CHART_ONLY_MIGRATION)
     .sort((a, b) => Number(viewing.has(b.id)) - Number(viewing.has(a.id)) || (a.liquidityAt ?? 0) - (b.liquidityAt ?? 0)).slice(0, 60);
   const got = await pairsAt(amms.map((m) => m.address)); // ≤30 pools per request
   for (const m of amms) {
