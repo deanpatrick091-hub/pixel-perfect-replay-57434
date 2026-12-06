@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -18,13 +18,19 @@ export function dexChartUrl(marketId: string) {
 }
 
 function DexFrame({ src }: { src: string }) {
-  const [loaded, setLoaded] = useState(false);
+  const [opening, setOpening] = useState(true);
+  useEffect(() => {
+    // An eager iframe may finish before hydration attaches onLoad. The cross-origin
+    // provider owns its loading/error screen; never leave our status stuck behind it.
+    const timer = window.setTimeout(() => setOpening(false), 6_000);
+    return () => window.clearTimeout(timer);
+  }, []);
   return <div className="relative min-h-0 flex-1 bg-background">
-    {!loaded && <div role="status" className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-muted-foreground">
+    {opening && <div role="status" className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-muted-foreground">
       Opening DEX Screener chart…
     </div>}
     <iframe title="DEX Screener chart for this exact market" src={src} loading="eager" referrerPolicy="no-referrer"
-      className="relative h-full w-full border-0" onLoad={() => setLoaded(true)} />
+      className="relative h-full w-full border-0" onLoad={() => setOpening(false)} />
   </div>;
 }
 
