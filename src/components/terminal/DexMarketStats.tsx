@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import type { PracticeQuote } from "@/lib/practice/ledger";
 import type { MarketSummary } from "@/lib/feed/types";
 import { fmtCompact, fmtPrice, fmtUsd } from "@/lib/format";
 import { safeServiceUrl } from "@/lib/feed/wake";
@@ -101,14 +102,21 @@ function Stat({label,children,title}: {label:string;children:ReactNode;title?:st
   return <div className="flex flex-col"><span className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span><span className="num text-xs" title={title}>{children}</span></div>;
 }
 
-export function DexMarketStats({ m, workerUrl }: { m: MarketSummary; workerUrl: string | null }) {
+export function DexMarketStats({ m, workerUrl, onPracticeQuote }: { m: MarketSummary; workerUrl: string | null; onPracticeQuote?: (q: PracticeQuote | null) => void }) {
   const supported = m.chain === "solana" && m.quoteCcy === "SOL" && (m.kind === "curve" ? m.venue === "pumpfun" : m.venue === "pumpswap");
   const state = useStats(m, workerUrl, supported);
   const [window, setWindow] = useState<Window>("h1");
   const d = state?.value ?? null;
+  // Share the exact reference snapshot already requested for this market with the local demo.
+  // The market data and interval inputs of both charts remain unchanged.
+  useEffect(() => {
+    onPracticeQuote?.(d?.priceUsd != null && d.priceUsd > 0
+      ? { marketId: m.id, mint: m.mint, symbol: m.symbol, usd: d.priceUsd, sol: d.priceNative && d.priceNative > 0 ? d.priceNative : null, at: d.asOf }
+      : null);
+  }, [onPracticeQuote, d, m.id, m.mint, m.symbol]);
   const w = d?.windows[window] ?? nulls;
   return <>
-    <div aria-label="DexScreener pair price">
+    <div aria-label="Market pair price">
       <div className="num text-lg font-semibold" title={d?.priceUsd?.toString()}>{fmtPrice(d?.priceUsd)}</div>
       <div className="num text-[11px] text-muted-foreground" title={d?.priceNative?.toString()}>{fmtPrice(d?.priceNative, "")} {m.quoteCcy}</div>
     </div>
@@ -124,8 +132,8 @@ export function DexMarketStats({ m, workerUrl }: { m: MarketSummary; workerUrl: 
       </div>
       <div className="flex flex-wrap items-center gap-x-2 text-[10px] text-muted-foreground">
         {d
-          ? <><a href={`https://dexscreener.com/solana/${encodeURIComponent(d.address)}`} target="_blank" rel="noreferrer">DexScreener · exact pair</a><time dateTime={new Date(d.asOf).toISOString()} title="Worker fetched at (DexScreener results may also be cached)">{new Date(d.asOf).toISOString().slice(11, 19)} UTC</time></>
-          : <span>{supported && workerUrl && !state ? "Loading DexScreener stats…" : "Exact-pair DexScreener stats unavailable"}</span>}
+          ? <><a href={`https://dexscreener.com/solana/${encodeURIComponent(d.address)}`} target="_blank" rel="noreferrer">View exact pair ↗</a><time dateTime={new Date(d.asOf).toISOString()} title="Market stats last checked">{new Date(d.asOf).toISOString().slice(11, 19)} UTC</time></>
+          : <span>{supported && workerUrl && !state ? "Loading market stats…" : "Exact-pair stats unavailable"}</span>}
         <label>Activity period <select value={window} onChange={e => setWindow(e.target.value as Window)} aria-label="Stats activity period" className="rounded border border-border bg-surface px-1">
           {(Object.keys(windows) as Window[]).map(period => <option key={period} value={period}>{windows[period]}</option>)}
         </select></label>

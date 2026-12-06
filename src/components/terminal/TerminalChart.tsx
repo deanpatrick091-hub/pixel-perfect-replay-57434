@@ -27,36 +27,42 @@ function DexFrame({ src }: { src: string }) {
   }, []);
   return <div className="relative min-h-0 flex-1 bg-background">
     {opening && <div role="status" className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-muted-foreground">
-      Opening DEX Screener chart…
+      Opening market chart…
     </div>}
     <iframe title="DEX Screener chart for this exact market" src={src} loading="eager" referrerPolicy="no-referrer"
       className="relative h-full w-full border-0" onLoad={() => setOpening(false)} />
   </div>;
 }
 
-export function TerminalChart({ marketId, native }: {
+export function TerminalChart({ marketId, native, fills, showNative = 0 }: {
   marketId: string;
   /** Native view is isolated from the external embed and remains chart-only. */
-  native: ReactNode;
+  native: ReactNode; fills?: ReactNode; showNative?: number;
 }) {
   const dex = dexChartUrl(marketId);
   const [mode, setMode] = useState<"dex" | "native">("dex");
   const [nativeOpened, setNativeOpened] = useState(false);
+  useEffect(() => {
+    if (!showNative) return;
+    setNativeOpened(true);
+    setMode("native");
+  }, [showNative]);
   if (!dex) return native;
   return <section aria-label="Market chart" className="flex h-full min-h-[320px] flex-col">
     <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-2 text-xs">
       <div className="flex min-w-0 items-center gap-1 py-0.5" role="group" aria-label="Chart source">
         <Button variant="ghost" size="xs" aria-pressed={mode === "dex"} onClick={() => setMode("dex")}
-          className="h-auto whitespace-nowrap rounded px-2 py-1.5 text-muted-foreground hover:text-foreground aria-pressed:bg-surface-2 aria-pressed:text-foreground">DEX Screener</Button>
+          className="h-auto whitespace-nowrap rounded px-2 py-1.5 text-muted-foreground hover:text-foreground aria-pressed:bg-surface-2 aria-pressed:text-foreground">Chart</Button>
         <Button variant="ghost" size="xs" aria-pressed={mode === "native"} onClick={() => { setNativeOpened(true); setMode("native"); }}
           className="h-auto whitespace-nowrap rounded px-2 py-1.5 text-muted-foreground hover:text-foreground aria-pressed:bg-surface-2 aria-pressed:text-foreground">Native 1s</Button>
       </div>
-      <a href={dex.pair} target="_blank" rel="noreferrer" aria-label="Open this exact market on DEX Screener"
+      <a href={dex.pair} target="_blank" rel="noreferrer" aria-label="Open this exact market chart"
         className="ml-auto inline-flex shrink-0 items-center gap-1 px-1 text-muted-foreground hover:text-foreground">
         <span className="hidden sm:inline">Open pair</span><ExternalLink aria-hidden className="size-3.5" />
       </a>
     </div>
     {mode === "dex" && <DexFrame src={dex.embed} />}
     {nativeOpened && <div hidden={mode !== "native"} className="min-h-0 flex-1">{native}</div>}
+    {fills}
   </section>;
 }

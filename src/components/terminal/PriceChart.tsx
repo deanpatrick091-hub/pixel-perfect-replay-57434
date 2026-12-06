@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import { fmtPriceSig } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { createDojiPrimitive, flatPrice } from "@/lib/chart/doji";
+import { createPracticePrimitive, practiceMarks } from "@/lib/chart/practice-marks";
+import type { PracticeFill } from "@/lib/practice/ledger";
 
 export const TIMEFRAMES = ["1s", "5s", "15s", "1m", "5m", "15m", "1h", "4h", "1D"] as const;
 
@@ -35,13 +37,14 @@ const ago = (ms: number | null | undefined, now: number) => {
 type Tone = "live" | "ok" | "warn" | "bad";
 
 /** `header*`: the token page's own pool price (same SOL-per-token unit) for a disclosed same-unit comparison only. */
-export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice = null, headerAt = null, headerSource = null, saved = null, historyEnabled = true, defaultTimeframe }: {
-  marketId: string; quoteCcy: string; tick: number; liveTrades: boolean; headerPrice?: number | null; headerAt?: number | null; headerSource?: string | null; saved?: SavedChart | null; historyEnabled?: boolean; defaultTimeframe?: (typeof TIMEFRAMES)[number];
+export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice = null, headerAt = null, saved = null, historyEnabled = true, defaultTimeframe, paperFills }: {
+  marketId: string; quoteCcy: string; tick: number; liveTrades: boolean; headerPrice?: number | null; headerAt?: number | null; headerSource?: string | null; saved?: SavedChart | null; historyEnabled?: boolean; defaultTimeframe?: (typeof TIMEFRAMES)[number]; paperFills?: PracticeFill[];
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const el = useRef<HTMLDivElement>(null);
   const api = useRef<{ chart: any; candles: any; buyVolume: any; sellVolume: any; up: string; down: string; dojis: ReturnType<typeof createDojiPrimitive> } | null>(null);
   const [tf, setTf] = useState<(typeof TIMEFRAMES)[number]>(defaultTimeframe ?? (saved?.market === marketId ? "1s" : "1m"));
+  const practiceOverlay = useRef<ReturnType<typeof createPracticePrimitive> | null>(null);
   const [ready, setReady] = useState(false);
   const [chartError, setChartError] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -108,7 +111,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       if (import.meta.env.DEV) (el.current as any).__chart = { chart, candles };
       setReady(true);
     }).catch(() => { if (!disposed) setChartError(true); });
-    return () => { disposed = true; api.current?.chart.remove(); api.current = null; };
+    return () => { disposed = true; api.current?.chart.remove(); api.current = null; practiceOverlay.current = null; };
   }, []);
 
   const hist = useChartHistory(marketId, tf, fetchHistory, visible && historyEnabled, feed.onChart);
@@ -230,6 +233,17 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     shown.current = { key: viewKey, list: rows };
   }, [expanded, viewKey, ready, resetView, precision]);
 
+  useEffect(() => {
+    const a = api.current;
+    if (!ready || !a) return;
+    const marks = quoteCcy === "SOL" && paperFills?.length ? practiceMarks(paperFills, list, marketId, INTERVALS[tf] ?? 60) : [];
+    if (marks.length && !practiceOverlay.current) {
+      practiceOverlay.current = createPracticePrimitive(a.up, a.down);
+      a.candles.attachPrimitive(practiceOverlay.current);
+    }
+    practiceOverlay.current?.setRows(marks);
+  }, [ready, marketId, quoteCcy, tf, list, paperFills]);
+
   const fit = useCallback(() => { manualView.current = true; resetView(shown.current?.list.length ?? 0, true); }, [resetView]);
   // "Latest": newest candles right-aligned at the default narrow spacing (after Fit, scrolling alone would keep the squeezed spacing).
   const latest = useCallback(() => { manualView.current = false; resetView(shown.current?.list.length ?? 0); }, [resetView]);
@@ -238,22 +252,19 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
   const streaming = h?.live?.state === "streaming";
   const complete = h?.coverage === "complete";
   const baseStatus = ((): { tone: Tone; text: string; retry?: boolean } => {
-    if (hist.latest?.candles.length) return { tone: "warn", text: `Market service returned less history (${hist.latest.swaps} swaps, likely restarted and reloading) · showing the previous snapshot of ${h?.swaps ?? 0} swaps${h?.provisionalSwaps ? ` (${h.provisionalSwaps} still unverified)` : ""} until it catches up or a newer swap arrives` };
-    if (hist.latest) return { tone: "warn", text: `${hist.latest.error ?? `Latest attempt: ${hist.latest.state}`} · retaining ${h?.swaps ?? 0} swaps${h?.provisionalSwaps ? ` (${h.provisionalSwaps} still unverified)` : ""}`, retry: true };
-    if (useLive) return { tone: "live", text: `Swaps streamed by PumpPortal · ${list.reduce((n, c) => n + c.buys + c.sells, 0)} swaps` };
-    if (!h) return hist.netErr ? { tone: "bad", text: "Market service unreachable · retrying", retry: true } : { tone: "ok", text: "Loading on-chain history…" };
-    if (historyOff) return { tone: "warn", text: h.error ?? "On-chain chart history isn't available for this market" };
-    const lastSwap = h.newestTs ? `last swap ${ago(h.newestTs * 1000, now)}` : "no swaps yet";
-    const head = `${h.marketKind === "amm" ? "PumpSwap" : "Pump.fun"} · ${h.swaps} swaps · ${lastSwap}`;
-    if (hist.netErr) return { tone: "bad", text: `Market service unreachable · showing snapshot from ${ago(hist.fetchedAt, now)}`, retry: true };
-    if (h.state === "rate_limited") {
-      const wait = h.retryAt ? Math.max(0, Math.ceil((h.retryAt - now) / 1000)) : null;
-      return { tone: "warn", text: `Free Solana RPC is rate limiting · retrying${wait ? ` in ${wait}s` : ""} · ${head}` };
-    }
-    if (h.state === "unavailable") return { tone: "bad", text: `${h.support?.status === "pool_verification_pending" ? h.support.detail : "On-chain history request failed"} · retrying · ${head}`, retry: true };
-    if (h.state === "loading") return { tone: "ok", text: h.support?.detail ?? "Loading recent swaps from Solana…" };
-    // Connection state and history coverage are separate facts: a connected live feed doesn't make loaded history complete.
-    const mode = streaming ? "Live feed connected" : h.live?.state === "reconnecting" || h.live?.state === "subscribing" ? "Connecting live feed · polling" : "Polling (no live feed)";
+    if (hist.latest?.candles.length) return { tone: "ok", text: "Showing last available chart data" };
+    if (hist.latest) return { tone: "ok", text: "Showing last available chart data", retry: true };
+    if (useLive) return { tone: "live", text: `Live swaps · ${list.reduce((n, c) => n + c.buys + c.sells, 0)} swaps` };
+    if (!h) return hist.netErr ? { tone: "ok", text: "Chart history unavailable", retry: true } : { tone: "ok", text: "Loading chart history…" };
+    if (historyOff) return { tone: "ok", text: "Chart history not available for this market" };
+    const lastSwap = h.newestTs ? `last swap ${ago(h.newestTs * 1000, now)}` : "no swaps loaded";
+    const head = `${h.swaps} swaps · ${lastSwap}`;
+    if (hist.netErr) return { tone: "ok", text: `Showing snapshot from ${ago(hist.fetchedAt, now)}`, retry: true };
+    if (h.state === "rate_limited") return { tone: "ok", text: `Waiting for chart updates · ${head}` };
+    if (h.state === "unavailable") return { tone: "ok", text: `Chart history unavailable · ${head}`, retry: true };
+    if (h.state === "loading") return { tone: "ok", text: "Loading recent swaps…" };
+    // Connection state and history coverage are separate facts.
+    const mode = streaming ? "Live updates" : "Periodic updates";
     // Live coverage is reported as before; archived ranges are disclosed apart, with no continuity claimed between them.
     const ar = h.archive?.ranges ?? [];
     const cov = (h.coverage === "complete" ? (ar.length ? "recent history complete" : "history complete") : "history partial")
@@ -262,24 +273,21 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       ? ` · loading ${h.backfill?.state === "in_progress" ? "older history" : "swaps"} (${h.pendingTransactions} left)` : h.state === "partial" ? " · incomplete coverage" : "";
     const gaps = [h.rejectedEvents ? `${h.rejectedEvents} rejected` : "", h.missingTransactions ? `${h.missingTransactions} missing` : "", h.transportFailedTransactions ? `${h.transportFailedTransactions} failed` : ""].filter(Boolean).join(" · ");
     const unverified = h.provisionalSwaps ? ` · ${h.provisionalSwaps} unverified swap${h.provisionalSwaps > 1 ? "s" : ""} (from logs, transaction check pending)` : "";
-    return { tone: streaming && h.coverage === "complete" && !h.provisionalSwaps ? "live" : h.state === "partial" && !(h.pendingTransactions ?? 0) ? "warn" : "ok", text: `${mode} · ${cov} · ${head}${scanning}${unverified}${h.refreshing ? " · refreshing" : ""}${gaps ? ` · ${gaps}` : ""}` };
+    return { tone: streaming && h.coverage === "complete" && !h.provisionalSwaps ? "live" : "ok", text: `${mode} · ${cov} · ${head}${scanning}${unverified}${h.refreshing ? " · refreshing" : ""}${gaps ? ` · ${gaps}` : ""}` };
   })();
   // Instant paint from this session's cache: say so until the first fresh response for this market/timeframe.
   const status: { tone: Tone; text: string; retry?: boolean } = showSaved
-    ? { tone: "warn", text: `Saved 1s chart · ${ago(saved!.at, now)} · verified swaps only, live history catching up` }
+    ? { tone: "ok", text: `Saved 1s chart · ${ago(saved!.at, now)}` }
     : hist.cached && h && !historyOff && !useLive
     ? { ...baseStatus, text: `Cached snapshot from ${ago(hist.fetchedAt, now)} · refreshing · ${baseStatus.text}` } : baseStatus;
 
   const diag = ((): string[] => {
     if (showSaved) return ["Saved verified swaps from an earlier visit. The visible window may have missing swaps; saved chart data is not used for execution."];
-    if (!h || historyOff) return h?.error ? [h.error] : [];
+    if (!h || historyOff) return [];
     const out: string[] = [];
     if (gapMode === "compact" && expanded.gaps) out.push(`Compact view: ${expanded.gaps} ${tf} intervals ${complete ? "with no swaps (quiet)" : "with no loaded swaps (history incomplete, so swaps may exist there)"} are compressed so traded candles sit side by side. Each candle keeps its real timestamp and OHLC; nothing is joined or filled. Switch "Gaps" to "Time" for real time spacing.`);
     if (expanded.omitted) out.push(`Time spacing: ${expanded.omitted} older empty interval slots omitted at the 6,000-slot display cap; all verified candles are retained. Blank intervals contain no OHLC or volume; incomplete coverage can also leave blanks.`);
-    out.push(`Source: ${h.marketKind === "amm" ? `PumpSwap Buy/Sell events (${h.poolVerified ? "exact on-chain pool and mint verified" : "pool and mint verification pending"}; gross SOL swap notional, excluding separately reported fees)` : "Pump.fun TradeEvents"} decoded from confirmed transactions via free public Solana RPC (read-only; never used for prices or paper orders).`);
-    out.push(streaming
-      ? `Delivery: Solana logsSubscribe for this market address plus polled catch-up.${h.live?.logSwaps ? ` PumpSwap swaps are charted straight from the notification's program logs (only events logged by PumpSwap itself for this exact pool), then re-checked against the full transaction: ${h.live.logConfirmed ?? 0} confirmed, ${h.live.logMismatch ?? 0} differed${h.live.logExpired ? `, ${h.live.logExpired} removed because their transaction could not be verified` : ""}${h.provisionalSwaps ? `, ${h.provisionalSwaps} awaiting check` : ""}. A provisional swap's time can move by about a second once confirmed.` : " Each swap is fetched and validated before charting."}${h.live?.hintToChartMs != null ? ` Last live swap charted ${(h.live.hintToChartMs / 1000).toFixed(1)}s after its notification (${((h.live.chainToChartMs ?? 0) / 1000).toFixed(1)}s after its on-chain time)${h.live.hintToChartMedianMs != null ? `; median ${(h.live.hintToChartMedianMs / 1000).toFixed(1)}s` : ""}.` : ""} Every confirmed swap isn't guaranteed to arrive live; the polled catch-up fills misses.`
-      : `Delivery: polled history (not tick streaming)${h.live?.state && h.live.state !== "off" ? ` — live stream ${h.live.state}${h.live.error ? ` (${h.live.error})` : ""}` : ""}. New swaps can take several seconds to appear.`);
+    out.push(streaming ? "Recent swaps update live. History may fill in as more trades are verified." : "New swaps can take several seconds to appear.");
     if (h.oldestTs && h.newestTs) out.push(`Range: ${h.provisionalSwaps ? `swaps (${h.provisionalSwaps} unverified, from logs)` : "verified swaps"} from ${new Date(h.oldestTs * 1000).toISOString()} to ${new Date(h.newestTs * 1000).toISOString()}.`);
     const b = h.backfill;
     if (b) out.push(b.state === "in_progress" ? `Older history: loading (${b.listedSignatures} of max ${b.maxSignatures} transactions listed).`
@@ -288,7 +296,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       : b.state === "done_age" ? `Older history: limited to ${Math.round(b.maxAgeSec / 60)} minutes before first view; earlier swaps are not fetched.` : "Older history: waiting for the first page.");
     const gaps = [
       h.transportFailedTransactions ? `${h.transportFailedTransactions} transactions failed to load` : "",
-      h.missingTransactions ? `${h.missingTransactions} not returned by RPC` : "",
+      h.missingTransactions ? `${h.missingTransactions} missing` : "",
       h.droppedTransactions ? `${h.droppedTransactions} skipped (backlog limit)` : "",
       h.scanGaps ? `${h.scanGaps} activity gap${h.scanGaps > 1 ? "s" : ""} (too busy to scan fully)` : "",
       h.trimmedSwaps ? `${h.trimmedSwaps} oldest swaps trimmed from memory` : "",
@@ -296,11 +304,9 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     ].filter(Boolean);
     if (gaps.length) out.push(`Coverage gaps: ${gaps.join(" · ")}.`);
     if (h.marketKind !== "amm" && h.curveStatus && h.curveStatus !== "active") out.push("Curve completed — these are its pre-migration swaps; open the destination market for its separate pool history.");
-    if (h.error) out.push(`Last error: ${h.error}`);
-    if (h.lastRateLimitAt) out.push(`Last rate limit: ${clock(h.lastRateLimitAt)}.`);
-    out.push(`Last RPC contact ${clock(h.lastSuccessAt)}${h.completedAt ? ` · coverage complete ${clock(h.completedAt)}` : ""}.`);
+    out.push(`Last updated ${clock(h.lastSuccessAt)}${h.completedAt ? ` · coverage complete ${clock(h.completedAt)}` : ""}.`);
     const cmp = headerComparison(list, headerPrice, headerAt);
-    if (cmp) out.push(`Same-unit check (${quoteCcy} per token): page header ${fmtPriceSig(cmp.header, 4)} (${headerSource ?? "pool state"}, ${cmp.headerAtMs ? `fetched ${clock(cmp.headerAtMs)}` : "time unknown"}) vs last ${h.provisionalSwaps ? "charted" : "verified"} swap close ${fmtPriceSig(cmp.close, 4)} (${clock(cmp.closeT * 1000)}): ${cmp.pct >= 0 ? "+" : ""}${cmp.pct.toFixed(2)}%. Different sources and moments, so small differences are expected; the header's USD price is its ${quoteCcy} price × the SOL/USD reference.`);
+    if (cmp) out.push(`Same-unit check (${quoteCcy} per token): page header ${fmtPriceSig(cmp.header, 4)} (${cmp.headerAtMs ? `fetched ${clock(cmp.headerAtMs)}` : "time unknown"}) vs last ${h.provisionalSwaps ? "charted" : "verified"} swap close ${fmtPriceSig(cmp.close, 4)} (${clock(cmp.closeT * 1000)}): ${cmp.pct >= 0 ? "+" : ""}${cmp.pct.toFixed(2)}%. Different sources and moments, so small differences are expected; the header's USD price is its ${quoteCcy} price × the SOL/USD reference.`);
     out.push(`Prices are SOL per token from verified swaps${h.provisionalSwaps ? " plus unverified log-decoded swaps awaiting their transaction check" : ""}. Market cap / USD view is not offered: it would need a verified historical SOL/USD rate for every candle, which this chart doesn't have.`);
     out.push("Each candle aggregates loaded swaps in its interval; log-decoded swaps remain provisional until their transaction check. Blank slots have no invented OHLC or volume. Volume bars are positive: bar height is total loaded volume, the green part is buy volume and the red remainder is sell volume, from event direction, not candle colour. Missing coverage is not proof an interval had no swaps.");
     return out;
@@ -308,17 +314,17 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
 
   const emptyMsg = (() => {
     if (chartError || list.length) return null;
-    if (useLive) return live ? <>No swaps observed for this market yet.<br />{live.note}</> : null;
+    if (useLive) return live ? <>No swaps observed for this market yet.</> : null;
     if (!h) return <span role="status" className="inline-flex items-center gap-2">
       <span aria-hidden className="size-3 animate-spin rounded-full border border-current border-t-transparent motion-reduce:animate-none" />
-      {hist.netErr ? "Reconnecting to chart history…" : historyEnabled ? "Loading chart data…" : "Connecting to chart history…"}
+      {hist.netErr ? "Chart history unavailable" : "Loading chart data…"}
     </span>;
-    if (historyOff) return <>{h.error}</>;
+    if (historyOff) return <>Chart history not available for this market.</>;
     if (h.state === "empty") return <>No successful swaps found in this market's recent transactions.</>;
-    if (h.state === "rate_limited") return <>Waiting for the free Solana RPC to allow more requests…</>;
+    if (h.state === "rate_limited") return <>Waiting for chart data…</>;
     if (h.state === "unavailable") return <>On-chain history couldn't be loaded yet. Retrying automatically.</>;
     if (h.state === "partial" && !(h.pendingTransactions ?? 0)) return <>No verified swaps decoded yet — some transactions couldn't be loaded or verified, so this isn't proof the market had none.</>;
-    if (h.support?.status === "pool_verification_pending") return <>{h.support.detail}</>;
+    if (h.support?.status === "pool_verification_pending") return <>Verifying market history…</>;
     return <>No chart trades decoded yet · {h.pendingTransactions ?? 0} transactions awaiting checks.<br />Incomplete history is not proof of no trading.</>;
   })();
 
@@ -355,8 +361,8 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       <div className="num hidden flex-wrap gap-x-3 border-b border-border px-2 py-1 text-[11px] sm:flex" aria-label="Verified swap volume">
         <span className="text-muted-foreground">Volume · loaded history{h?.provisionalSwaps ? " (includes provisional)" : ""}</span>
         {pressure ? <><span className="text-up">Buy {pressure.buy.toFixed(3)} {quoteCcy}</span><span className="text-down">Sell {pressure.sell.toFixed(3)} {quoteCcy}</span><span className="text-muted-foreground">Buy {((pressure.buy / (pressure.buy + pressure.sell)) * 100).toFixed(1)}%</span></> : <span className="text-muted-foreground">Buy/sell volume unavailable</span>}
-        {gapMode === "compact" && expanded.gaps > 0 && <span className="text-warn">{expanded.gaps} {complete ? "quiet" : "no-loaded-swap"} intervals compressed</span>}
-        {expanded.omitted > 0 && <span className="text-warn">Older time gaps compressed</span>}
+        {gapMode === "compact" && expanded.gaps > 0 && <span className="text-muted-foreground">{expanded.gaps} {complete ? "quiet" : "no-loaded-swap"} intervals compressed</span>}
+        {expanded.omitted > 0 && <span className="text-muted-foreground">Older time gaps compressed</span>}
       </div>
       {details && diag.length > 0 && (
         <ul className="scroll-thin max-h-40 space-y-0.5 overflow-y-auto border-b border-border px-2 py-1.5 text-[11px] text-muted-foreground">
