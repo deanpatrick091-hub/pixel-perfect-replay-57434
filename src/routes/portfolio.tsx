@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -9,6 +9,7 @@ import { resetPaperAccount } from "@/lib/trading.functions";
 import { fmtAge, fmtPrice, fmtQty, fmtUsd } from "@/lib/format";
 import { usePaperAccount } from "@/components/terminal/AppShell";
 import { PaperBadge } from "@/components/terminal/bits";
+import { PracticePortfolio } from "@/components/terminal/PracticePortfolio";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -52,18 +53,31 @@ function usePortfolio(enabled: boolean) {
 }
 
 function Portfolio() {
+  const [showHistory, setShowHistory] = useState(false);
+  return (
+    <div className="scroll-thin h-full overflow-y-auto p-3">
+      <PracticePortfolio />
+      <details className="panel mt-3" onToggle={(event) => setShowHistory(event.currentTarget.open)}>
+        <summary className="cursor-pointer px-3 py-2 text-sm font-semibold">Signed-in paper account</summary>
+        {showHistory && <SignedInPortfolio />}
+      </details>
+    </div>
+  );
+}
+
+function SignedInPortfolio() {
   const { user, ready } = useAuth();
   const acct = usePaperAccount(!!user);
   const p = usePortfolio(!!user);
   const qc = useQueryClient();
   const reset = useServerFn(resetPaperAccount);
 
-  if (!ready) return null;
+  if (!ready) return <p role="status" className="p-3 text-xs text-muted-foreground">Checking account…</p>;
   if (!user)
     return (
-      <div className="grid h-full place-items-center">
-        <div className="panel p-5 text-center">
-          <p className="mb-3 text-sm">Sign in to get $10,000 in virtual cash and track your paper trades.</p>
+      <div className="p-3">
+        <div className="panel p-3">
+          <p className="mb-3 text-sm">Sign in to view your separate paper account and its previous trades.</p>
           <Button asChild><Link to="/auth">Sign in</Link></Button>
         </div>
       </div>
@@ -90,9 +104,9 @@ function Portfolio() {
   const openOrders = (p.data?.orders ?? []).filter((o) => o.status === "open" || o.status === "pending");
 
   return (
-    <div className="scroll-thin h-full overflow-y-auto p-3">
+    <div className="p-3">
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <h1 className="text-sm font-semibold">Portfolio</h1>
+        <h2 className="text-sm font-semibold">Account history</h2>
         <PaperBadge />
         <AlertDialog>
           <AlertDialogTrigger asChild><Button size="xs" variant="outline" className="ml-auto">Reset account</Button></AlertDialogTrigger>
@@ -126,7 +140,7 @@ function Portfolio() {
           <div key={k} className="panel px-3 py-2"><div className="text-[10px] uppercase tracking-wide text-muted-foreground">{k}</div><div className="num text-sm font-semibold">{v}</div></div>
         ))}
       </div>
-      {unpriced && <p className="mb-2 text-xs text-warn">* Some positions have no fresh mark (market state or SOL/USD unavailable) and are excluded from value.</p>}
+      {unpriced && <p className="mb-2 text-xs text-muted-foreground">* Some positions have no fresh mark (market state or SOL/USD unavailable) and are excluded from value.</p>}
 
       <Section title="Open positions">
         <Table head={["Token", "Qty", "Avg entry", "Mark", "Value", "Unrealised", "Realised", "Fees", "Mark source"]}>
@@ -136,7 +150,7 @@ function Portfolio() {
               <td className="px-2 py-1.5">{r.mark ? <Link to="/m/$marketId" params={{ marketId: r.mark.id }} className="font-semibold hover:text-primary">{r.pos.symbol ?? r.pos.mint.slice(0, 6)}</Link> : r.pos.symbol}</td>
               <td className="num">{fmtQty(r.qty)}</td>
               <td className="num">{fmtPrice(r.avg)}</td>
-              <td className={cn("num", r.stale && "text-warn")}>{fmtPrice(r.markUsd)}</td>
+              <td className={cn("num", r.stale && "text-muted-foreground")}>{fmtPrice(r.markUsd)}</td>
               <td className="num">{fmtUsd(r.value)}</td>
               <td className={cn("num", (r.upnl ?? 0) >= 0 ? "text-up" : "text-down")}>{fmtUsd(r.upnl)}</td>
               <td className={cn("num", Number(r.pos.realized_pnl_usd) >= 0 ? "text-up" : "text-down")}>{fmtUsd(Number(r.pos.realized_pnl_usd))}</td>

@@ -75,7 +75,7 @@ function Discover() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [feed.version, filters, sorts, Math.floor(now / 5000)]);
 
-  if (feed.status === "setup" || (feed.status === "checking" && !feed.markets.size)) return <SetupState reason={feed.setupReason} />;
+  if (feed.status === "setup" || (feed.status === "checking" && !feed.markets.size)) return <SetupState />;
 
   return (
     <div className="flex h-full flex-col">

@@ -9,7 +9,7 @@ const state = vi.hoisted(() => ({
   marketId: "solana:amm:test", status: "connected" as FeedStatus,
   markets: new Map<string, MarketSummary>(), tapes: new Map(), reference: null,
   workerUrl: null as string | null, setupReason: "Service asleep", lastMessageAt: 0,
-  loadMarket: vi.fn(), mounts: 0, unmounts: 0, connected: false,
+  loadMarket: vi.fn(), mounts: 0, unmounts: 0, hasPracticeQuote: false,
 }));
 vi.mock("@/lib/feed/client", () => ({ useFeed: () => state }));
 vi.mock("@tanstack/react-router", () => ({
@@ -21,8 +21,8 @@ vi.mock("@/components/terminal/bits", () => ({
   CopyButton: () => null, Delta: () => null, ExplorerLink: () => null,
   FeedBadge: () => null, StatusDot: () => null, TokenAvatar: () => null,
 }));
-vi.mock("@/components/terminal/OrderTicket", () => ({ OrderTicket: ({ feedConnected }: { feedConnected: boolean }) => {
-  state.connected = feedConnected; return null;
+vi.mock("@/components/terminal/PracticeTicket", () => ({ PracticeTicket: ({ quote }: { quote: unknown }) => {
+  state.hasPracticeQuote = !!quote; return null;
 } }));
 vi.mock("@/components/terminal/PriceChart", () => ({ PriceChart: () => {
   const [range, setRange] = useState(0);
@@ -39,7 +39,7 @@ afterEach(() => {
 const terminal = () => { if (!Terminal) throw new Error("Missing terminal"); return <Terminal />; };
 
 describe("known market through outages", () => {
-  it("keeps the same chart and manual range mounted through setup, stale and reconnection; gates orders", () => {
+  it("keeps the same chart and manual range through status changes without inventing a practice quote", () => {
     state.markets.set(state.marketId, testMarket());
     const page = render(terminal());
     fireEvent.click(screen.getByRole("button", { name: "Range 0" }));
@@ -48,7 +48,8 @@ describe("known market through outages", () => {
       expect(state.mounts).toBe(1);
       expect(state.unmounts).toBe(0);
       expect(screen.getByRole("button", { name: "Range 42" })).toBeInTheDocument();
-      expect(state.connected).toBe(status === "connected");
+      expect(state.hasPracticeQuote).toBe(false);
+      expect(screen.queryByText(/Market feed reconnecting|Market feed is stale|Service asleep|Paper orders paused/i)).not.toBeInTheDocument();
     }
   });
 
@@ -62,7 +63,7 @@ describe("known market through outages", () => {
   it("paints a saved 1s chart with the worker asleep and hands off without losing range", () => {
     state.marketId = "solana:pool:Hx48NzUo263Cy9Kgeggg542vmsB2iogPTJwCq2t8iGuR";
     state.status = "setup";
-    state.connected = false;
+    state.hasPracticeQuote = false;
     const now = Date.now();
     updateSavedChart({market:state.marketId,tf:"1s",source:"solana-rpc:pumpswap-buy-sell-event",
       marketKind:"amm",poolVerified:true,support:{status:"pool_verified",detail:null},state:"partial",
@@ -70,7 +71,7 @@ describe("known market through outages", () => {
       candles:[{t:Math.floor(now/1000)-1,o:1,h:1,l:1,c:1,v:1,buys:1,sells:0}]});
     const page = render(terminal());
     expect(screen.getByText(/Waiting for live market details/)).toBeInTheDocument();
-    expect(state.connected).toBe(false);
+    expect(state.hasPracticeQuote).toBe(false);
     expect(screen.getByTitle("DEX Screener chart for this exact market")).toBeInTheDocument();
     expect(state.mounts).toBe(0);
     fireEvent.click(screen.getByRole("button", { name:"Native 1s" }));
