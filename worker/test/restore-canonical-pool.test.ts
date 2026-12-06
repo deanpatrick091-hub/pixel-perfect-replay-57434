@@ -28,7 +28,7 @@ test("an uncatalogued exact canonical pool reopens as chart-only on a fresh work
     enabled: true, cooling: () => false, indexPair: async () => pair,
     rpc: async <T>(method: string, args: unknown[], priority: number) => {
       calls++;
-      assert.equal(method, "getAccountInfo"); assert.equal(priority, 2);
+      assert.equal(method, "getAccountInfo"); assert.equal(priority, 1);
       assert.deepEqual(args, [exact, {encoding:"base64",commitment:"finalized"}]);
       return { value: canonicalAccount() } as T;
     },
@@ -39,32 +39,42 @@ test("an uncatalogued exact canonical pool reopens as chart-only on a fresh work
     assert.equal(a, b); assert.equal(a?.id, chartId); assert.equal(a.mint, mint);
     assert.equal(a.tradeFeed, "unavailable"); assert.equal(a.quoteModel, null); assert.equal(a.priceQuote, null);
     assert.equal(a.reserveQuote, null); assert.equal(a.liquidityUsd, null); assert.equal(a.stateUpdatedAt, null);
-    assert.equal(await lookup.get(chartId), a);
+    assert.equal((await lookup.get(chartId))?.id, a?.id);
   }
   assert.equal(calls, 2);
 });
 
-test("rejects an incorrect quote, mint or owned account and defers during cooldown", async () => {
-  let calls = 0, cooling = false;
-  const rpc = async <T>() => { calls++; return {value: {...canonicalAccount(), owner: WSOL}} as T; };
-  for (const indexed of [{...pair, dexId: "other"}, {...pair, quoteToken: {address: mint, symbol: "fake"}}, {...pair, baseToken: {...pair.baseToken, address: WSOL}}]) {
-    const x = createCanonicalChartLookup({enabled:true, cooling: () => cooling, rpc, indexPair: async () => indexed});
-    assert.equal(await x.get(chartId), null);
-    assert.equal(x.pending(chartId), false);
+test("a blocked or mismatched DEX listing cannot prevent a verified native chart", async () => {
+  const rpc = async <T>() => ({value: canonicalAccount()}) as T;
+  for (const indexPair of [async () => null, async () => { throw new Error("rate limit"); },
+    async () => ({...pair, baseToken: {...pair.baseToken, address: WSOL}})]) {
+    const lookup = createCanonicalChartLookup({enabled:true, cooling: () => false, rpc, indexPair});
+    const chart = await lookup.get(chartId);
+    assert.equal(chart?.id, chartId);
+    assert.equal(chart?.name, null);
+    await new Promise(setImmediate);
+    assert.equal((await lookup.get(chartId))?.name, null);
   }
-  const on = createCanonicalChartLookup({ enabled:true, cooling: () => cooling, rpc, indexPair: async () => pair });
-  cooling = true;
-  assert.equal(await on.get(chartId), null); assert.equal(calls, 0);
+});
+
+test("rejects a mismatched owner or noncanonical address and defers during RPC cooldown", async () => {
+  let calls = 0, cooling = true;
+  const rpc = async <T>() => { calls++; return {value: {...canonicalAccount(), owner: WSOL}} as T; };
+  const lookup = createCanonicalChartLookup({ enabled:true, cooling: () => cooling, rpc, indexPair: async () => pair });
+  assert.equal(await lookup.get(chartId), null); assert.equal(calls, 0);
   cooling = false;
-  assert.equal(await on.get(chartId), null); assert.equal(calls, 1);
-  assert.equal(on.pending(chartId), false);
+  assert.equal(await lookup.get(chartId), null); assert.equal(calls, 1);
+  assert.equal(lookup.pending(chartId), false);
+  const other = createCanonicalChartLookup({enabled:true,cooling:()=>false,indexPair:async()=>pair,
+    rpc:async<T>()=>({value:canonicalAccount()}) as T});
+  assert.equal(await other.get("solana:pool:"+new PublicKey(Buffer.alloc(32, 8)).toBase58()), null);
 });
 
 test("unknown-address traffic is bounded and cannot move lookup budget to a paid route", async () => {
   let now = 1000, requests = 0;
   const o = createCanonicalChartLookup({ enabled:true, cooling: () => false, now: () => now,
-    indexPair: async () => { requests++; return null; },
-    rpc: async () => { throw new Error("No RPC for a missing index entry"); },
+    indexPair: async () => { throw new Error("No optional labels for a missing account"); },
+    rpc: async <T>() => { requests++; return { value: null } as T; },
   });
   const input=(i:number)=>"solana:pool:" + new PublicKey(Buffer.alloc(32,i+1)).toBase58();
   await Promise.all(Array.from({length:40},(_,i)=>o.get(input(i))));
