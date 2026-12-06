@@ -66,3 +66,31 @@ test("quiet market does not take extra shared history requests every time chart 
   assert.deepEqual(f.calls, ["getSignaturesForAddress", "getSignaturesForAddress"]);
   assert.ok(curve);
 });
+
+test("a live burst reads one exact confirmed block instead of a transaction request per hint", async () => {
+  const calls: Array<[string, unknown]> = [];
+  let paused = true;
+  const m = market();
+  const items = Array.from({length: 35}, (_, i) => ({ id: "live-" + i, price: i + 1 }));
+  const svc = createHistoryService({
+    now: () => 1_800_000_000_000, coolingDown: () => paused, later: () => {},
+    rpc: async <T,>(method: string, params: any[], priority: any): Promise<T> => {
+      calls.push([method, priority]);
+      if (method === "getSignaturesForAddress") return [] as T;
+      assert.equal(method, "getBlock", "no per-signature work even for bursty live hints");
+      assert.equal(params[0], slot);
+      return {blockTime:sec,transactions:[signed("other-market",9999),...items.map(x=>signed(x.id,x.price))]} as T;
+    },
+  });
+  svc.history(m,m.id,1);
+  for (const item of [...items].reverse()) svc.hint({curve,signature:item.id,slot,receivedAt:1_800_000_000_000});
+  paused=false;
+  svc.history(m,m.id,1);
+  await svc._inflight(m.id);
+  const result=svc.history(m,m.id,1);
+  assert.deepEqual(calls,[["getBlock",0],["getSignaturesForAddress",1]]);
+  assert.equal(result.swaps,items.length);
+  assert.deepEqual([result.candles[0].o,result.candles[0].c],[1,35]);
+  assert.equal(result.pendingTransactions,0);
+  assert.equal(result.droppedTransactions,0);
+});
