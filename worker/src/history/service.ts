@@ -5,6 +5,8 @@ import { bondingCurvePda, extractSwaps, PUMP_PROGRAM, type VerifiedSwap } from "
 import { PublicKey } from "@solana/web3.js";
 import { PoolInvalid, verifyPoolAccount, extractPumpSwapSwaps, PUMPSWAP_PROGRAM, type VerifiedPool } from "./pumpSwapEvents.ts";
 import { marketId, type Market } from "../store.ts";
+import { decodeFinalizedSeedBlock } from "./indexedSeed.ts";
+import type { TradeHint } from "./indexedTradeHints.ts";
 import { extractPumpSwapLogSwaps } from "./logEvents.ts";
 import { mergeForChart, validateArchive, type ArchiveSource, type ValidatedArchive } from "./archive.ts";
 
@@ -86,6 +88,7 @@ interface SigRow { signature: string; slot: number; err: unknown; blockTime: num
 interface Entry {
   marketId: string; curve: string; mint: string; kind: Market["kind"]; pool: VerifiedPool | null; poolError: string | null;
   denseSlotsTried: Set<number>;
+  seedAt: number; seedLoading: boolean; seedSlots: Map<number, RankedSwap[]>;
   sigs: Map<string, SigMeta>; open: Set<SigMeta>; swaps: Map<string, RankedSwap>;
   newestSig: string | null;
   scan: { until: string | null; before: string | null; rows: SigRow[] } | null;
@@ -112,6 +115,7 @@ export interface HistoryDeps {
   live?: LiveView;
   /** Optional read-only archive of recovered finalized swaps (chart only; off unless configured). */
   archive?: ArchiveSource;
+  indexedHints?: (m: Market) => Promise<TradeHint[] | null>;
 }
 
 /** Why a market can't be charted: venue, quote currency and chain/identity are distinct from (pending/failed) on-chain pool verification. */
@@ -165,7 +169,8 @@ export function createHistoryService(deps: HistoryDeps) {
   const instance = `${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const byCurve = new Map<string, Entry>();
   let denseSlotLastAt = -Infinity;
-  const stats = { refreshes: 0, failures: 0, swapsDecoded: 0, denseSlotReads: 0, denseSlotVerified: 0, liveHints: 0, nonVenueHints: 0, liveSwaps: 0, entries: () => cache.size };
+  let seedBusy = false, seedStart = -Infinity;
+  const stats = { refreshes: 0, failures: 0, swapsDecoded: 0, denseSlotReads: 0, denseSlotVerified: 0, indexedSeeds: 0, indexedSeedSwaps: 0, liveHints: 0, nonVenueHints: 0, liveSwaps: 0, entries: () => cache.size };
 
   function entry(m: Market): Entry {
     let e = cache.get(m.id);
@@ -175,7 +180,7 @@ export function createHistoryService(deps: HistoryDeps) {
       e = undefined;
     }
     if (!e) {
-      e = { marketId: m.id, curve: m.address, mint: m.mint, kind: m.kind, pool: null, poolError: null, archive: null, denseSlotsTried: new Set(), sigs: new Map(), open: new Set(), swaps: new Map(), newestSig: null, scan: null,
+      e = { marketId: m.id, curve: m.address, mint: m.mint, kind: m.kind, pool: null, poolError: null, archive: null, seedAt: -Infinity, seedLoading: false, seedSlots: new Map(), denseSlotsTried: new Set(), sigs: new Map(), open: new Set(), swaps: new Map(), newestSig: null, scan: null,
         back: { state: "waiting", before: null, listed: 0, floorTs: null, oldestTs: null },
         highRank: 0, lowRank: 0, scanned: 0, nonSwapTx: 0, failedTx: 0, rejectedEvents: 0, missingTx: 0, transportFailedTx: 0, droppedTx: 0, scanGaps: 0,
         trimmedSwaps: 0, trimmedBeforeTs: null, lastRpcAt: null, lastDataAt: null, scanDoneAt: null, completedAt: null, attemptedAt: 0,
@@ -459,7 +464,7 @@ export function createHistoryService(deps: HistoryDeps) {
     }
   }
 
-  const historyFullyScanned = (e: Entry) => e.back.state === "done_start" && gapCount(e) === 0 && e.rejectedEvents === 0 && !e.archive?.data?.ranges.length;
+  const historyFullyScanned = (e: Entry) => e.back.state === "done_start" && gapCount(e) === 0 && e.rejectedEvents === 0 && !e.archive?.data?.ranges.length && !e.seedSlots.size;
   const gapCount = (e: Entry) => e.missingTx + e.transportFailedTx + e.droppedTx + e.scanGaps + e.trimmedSwaps;
   const scanDue = (e: Entry) => !!e.scan || !e.scanDoneAt || now() - e.scanDoneAt >= TTL_MS;
   const viewed = (e: Entry) => now() - e.lastUsed < VIEW_MS;
@@ -586,10 +591,47 @@ export function createHistoryService(deps: HistoryDeps) {
     return [...cache.values()].filter((e) => viewed(e) && !e.poolError && (e.kind === "curve" || !!e.pool)).sort((a, b) => b.lastUsed - a.lastUsed).map((e) => e.curve);
   }
 
+  function chartSwaps(e: Entry) {
+    if (!e.seedSlots.size) return [...e.swaps.values()];
+    return [...e.swaps.values()].filter(w => !e.seedSlots.has(w.slot)).concat([...e.seedSlots.values()].flat());
+  }
+  function maybeSeed(e: Entry, m: Market) {
+    const source=deps.indexedHints, t=now();
+    if (!source || seedBusy || deps.coolingDown() || e.poolError || e.verified>0 || e.seedSlots.size ||
+      t-e.seedAt<180_000 || t-seedStart<12_000 || (e.kind==="amm" && !e.pool)) return;
+    // Native discovery still leads. Only take this path once a chart has been waiting for actual history.
+    if (!e.lastRpcAt || e.back.state==="waiting") return;
+    seedBusy=e.seedLoading=true; seedStart=e.seedAt=t;
+    void (async()=>{
+      try {
+        const refs=await source(m);
+        if(!refs?.length || cache.get(e.marketId)!==e || !viewed(e) || deps.coolingDown() || e.verified>0)return;
+        const slots=new Map<number,Set<string>>();
+        for(const r of refs.slice(0,12)){
+          const sigs=slots.get(r.slot)??new Set<string>();
+          sigs.add(r.signature); slots.set(r.slot,sigs);
+        }
+        for(const [slot,signatures] of [...slots].sort(([a],[b])=>b-a).slice(0,2)){
+          if(cache.get(e.marketId)!==e || !viewed(e) || deps.coolingDown() || liveReady(e) || e.verified>0) break;
+          const block=await deps.rpc<unknown>("getBlock",[slot,{commitment:"finalized",encoding:"json",transactionDetails:"full",
+            maxSupportedTransactionVersion:1,rewards:false}],1);
+          if(cache.get(e.marketId)!==e||!viewed(e))break;
+          const proven=decodeFinalizedSeedBlock({kind:e.kind,address:e.curve,mint:e.mint,pool:e.pool},slot,block,signatures);
+          if(!proven.length)continue;
+          const rows=proven.map((w,i)=>({...w,rank:i}));
+          e.seedSlots.set(slot,rows);e.version++;e.lastRpcAt=e.lastDataAt=now();
+          stats.indexedSeeds++;stats.indexedSeedSwaps+=rows.length;
+          deps.onChange?.(e.marketId);
+        }
+      }catch { /* Free scheduler enforces shared cooldown. The native chart remains unchanged on failure. */ }
+      finally{seedBusy=e.seedLoading=false;}
+    })();
+  }
+
   function builderFor(e: Entry) {
     if (e.built?.version === e.version) return e.built.builder;
     const b = new CandleBuilder(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-    const { live, archived } = mergeForChart([...e.swaps.values()], e.pool && e.archive?.data ? e.archive.data : null);
+    const { live, archived } = mergeForChart(chartSwaps(e), e.pool && e.archive?.data ? e.archive.data : null);
     // Archived ranks sit below every live rank; within a slot finalized transactionIndex decides (slots never straddle).
     const merged: RankedSwap[] = [...archived.map((a, i) => ({ ...a, rank: -1e12 + i })), ...live];
     orderSwaps(merged).forEach((s, i) =>
@@ -623,13 +665,15 @@ export function createHistoryService(deps: HistoryDeps) {
     if (want && !cooling) kick(e);
     const blockedByCooldown = want && cooling;
     if (deps.archive && e.kind === "amm" && e.pool && (!e.archive || (e.archive.state === "unavailable" && now() - e.archive.at > ARCHIVE_RETRY_MS))) loadArchive(e);
+    maybeSeed(e,m);
+    const chartRows = chartSwaps(e);
     const candles = builderFor(e).candles(intervalSec);
     const used = candles.reduce((n, c) => n + c.buys + c.sells, 0);
     let oldest: number | null = null, newest: number | null = null;
     const arch = e.pool && e.archive?.data ? e.archive.data : null;
-    for (const s of [...e.swaps.values(), ...(arch?.swaps ?? [])]) { if (oldest == null || s.blockTime < oldest) oldest = s.blockTime; if (newest == null || s.blockTime > newest) newest = s.blockTime; }
+    for (const s of [...chartRows, ...(arch?.swaps ?? [])]) { if (oldest == null || s.blockTime < oldest) oldest = s.blockTime; if (newest == null || s.blockTime > newest) newest = s.blockTime; }
     const pend = e.open.size + (e.scan ? e.scan.rows.length : 0);
-    const coverage: Coverage = !e.scanDoneAt || e.scan || pend || e.back.state === "in_progress" ? "in_progress" : historyFullyScanned(e) ? "complete" : "incomplete";
+    const coverage: Coverage = e.seedLoading || !e.scanDoneAt || e.scan || pend || e.back.state === "in_progress" ? "in_progress" : historyFullyScanned(e) ? "complete" : "incomplete";
     const retryAt = cooling && (blockedByCooldown || e.failure?.kind === "rate_limited") ? (deps.cooldownUntil?.() ?? null) : null;
     let state: HistoryState;
     let error: string | null = e.failure?.message ?? null;
@@ -660,7 +704,8 @@ export function createHistoryService(deps: HistoryDeps) {
         ranges: arch?.ranges ?? [], swaps: arch?.swaps.length ?? 0,
         rejectedRanges: arch?.rejectedRanges ?? [], rejectedRows: arch?.rejectedRows ?? 0,
       },
-      provisionalSwaps: [...e.swaps.values()].filter((w) => w.provisional).length,
+      indexedSeedSwaps: [...e.seedSlots.values()].reduce((n,v)=>n+v.length,0),
+      provisionalSwaps: chartRows.filter((w) => w.provisional).length,
       lastRateLimitAt: e.failure?.kind === "rate_limited" ? e.failure.at : null, lastSuccessAt: e.lastRpcAt, lastDataAt: e.lastDataAt, completedAt: coverage === "complete" ? e.completedAt : null, error, failureAt: e.failure?.at ?? null, retryAt,
       scannedTransactions: e.scanned, pendingTransactions: pend,
       missingTransactions: e.missingTx, transportFailedTransactions: e.transportFailedTx, droppedTransactions: e.droppedTx,
