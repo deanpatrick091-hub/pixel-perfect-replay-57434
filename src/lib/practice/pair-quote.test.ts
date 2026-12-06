@@ -17,7 +17,7 @@ describe("paper trade reference fallback", () => {
   });
   it("uses a current market snapshot and SOL reference without changing chart data", () => {
     const now = 200_000;
-    const m = {...testMarket(), status:"active" as const, priceQuote:2, stateUpdatedAt:now-1000};
+    const m = {...testMarket(), id:expected.marketId, address, mint, status:"active" as const, priceQuote:2, stateUpdatedAt:now-1000};
     const ref = {"SOL/USD": {price:100, updatedAt:now-1500, source:"reference", fresh:true}};
     expect(marketPracticeQuote(m,ref,now)).toMatchObject({usd:200,sol:2,at:now-1500});
     expect(marketPracticeQuote({...m,stateUpdatedAt:now-90_000},ref,now)).toBeNull();
