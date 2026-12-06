@@ -1,9 +1,9 @@
 import { CandleBuilder, type Candle } from "../../../src/lib/market/candles.ts";
 import { log } from "../log.ts";
 import { RpcBusy, RpcForbidden, RpcLimited, isBackoff, type Priority } from "./rpc.ts";
-import { bondingCurvePda, extractSwaps, type VerifiedSwap } from "./pumpEvents.ts";
+import { bondingCurvePda, extractSwaps, PUMP_PROGRAM, type VerifiedSwap } from "./pumpEvents.ts";
 import { PublicKey } from "@solana/web3.js";
-import { PoolInvalid, verifyPoolAccount, extractPumpSwapSwaps, type VerifiedPool } from "./pumpSwapEvents.ts";
+import { PoolInvalid, verifyPoolAccount, extractPumpSwapSwaps, PUMPSWAP_PROGRAM, type VerifiedPool } from "./pumpSwapEvents.ts";
 import { marketId, type Market } from "../store.ts";
 import { extractPumpSwapLogSwaps } from "./logEvents.ts";
 import { mergeForChart, validateArchive, type ArchiveSource, type ValidatedArchive } from "./archive.ts";
@@ -44,6 +44,33 @@ export const DENSE_SLOT_MIN = 6;
 const DENSE_SLOT_COOLDOWN_MS = 12_000;
 const DENSE_SLOT_MAX_MATCHES = 64;
 const ARCHIVE_RETRY_MS = 60_000;
+
+/** An address mention is not a program invocation. Skip only complete runtime traces
+ * known not to invoke the target venue, including via CPI. Unknown traces still use RPC.
+ */
+function completeTraceWithout(logs: string[] | undefined, program: string): boolean {
+  if (!logs?.length) return false;
+  const stack: string[] = [];
+  let roots = 0;
+  for (const line of logs) {
+    if (typeof line !== "string" || line.startsWith("Log truncated")) return false;
+    const invoke = /^Program ([1-9A-HJ-NP-Za-km-z]+) invoke \[(\d+)\]$/.exec(line);
+    if (invoke) {
+      if (invoke[1] === program || Number(invoke[2]) !== stack.length + 1) return false;
+      if (!stack.length) roots++;
+      stack.push(invoke[1]!);
+      continue;
+    }
+    const end = /^Program ([1-9A-HJ-NP-Za-km-z]+) (?:success|failed: .*)$/.exec(line);
+    if (end) {
+      if (stack.pop() !== end[1]) return false;
+      continue;
+    }
+    // Only documented non-frame log formats may coexist with a negative proof.
+    if (!stack.length || !/^(?:Program (?:log: |data: |return: |[1-9A-HJ-NP-Za-km-z]+ consumed )|Log truncated)/.test(line)) return false;
+  }
+  return roots > 0 && stack.length === 0;
+}
 
 export type HistoryState = "ok" | "partial" | "empty" | "loading" | "rate_limited" | "unavailable" | "unsupported" | "unknown_market";
 export type Coverage = "in_progress" | "complete" | "incomplete";
@@ -138,7 +165,7 @@ export function createHistoryService(deps: HistoryDeps) {
   const instance = `${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const byCurve = new Map<string, Entry>();
   let denseSlotLastAt = -Infinity;
-  const stats = { refreshes: 0, failures: 0, swapsDecoded: 0, denseSlotReads: 0, denseSlotVerified: 0, liveHints: 0, liveSwaps: 0, entries: () => cache.size };
+  const stats = { refreshes: 0, failures: 0, swapsDecoded: 0, denseSlotReads: 0, denseSlotVerified: 0, liveHints: 0, nonVenueHints: 0, liveSwaps: 0, entries: () => cache.size };
 
   function entry(m: Market): Entry {
     let e = cache.get(m.id);
@@ -515,6 +542,7 @@ export function createHistoryService(deps: HistoryDeps) {
   function hint(h: { curve: string; signature: string; slot: number; receivedAt: number; logs?: string[] }) {
     const e = byCurve.get(h.curve);
     if (!e || !viewed(e) || e.poolError || (e.kind === "amm" && !e.pool)) return;
+    if (completeTraceWithout(h.logs, e.kind === "curve" ? PUMP_PROGRAM : PUMPSWAP_PROGRAM)) { stats.nonVenueHints++; return; }
     stats.liveHints++; e.live.hints++; e.live.lastHintAt = h.receivedAt;
     const known = e.sigs.get(h.signature);
     if ((!known || known.exhausted) && e.open.size >= MAX_PENDING && !evictPending(e)) return;
