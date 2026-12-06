@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { dexChartUrl, TerminalChart } from "./TerminalChart";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 const id = "solana:pool:AXj4Cmyov118B4s48CPHxHqQU1hi1pVwJPKXgwNKnfWy";
 it("starts the official exact-pair chart without a worker response and has an independent native fallback", () => {
   render(<TerminalChart marketId={id} native={<p>Verified native chart</p>} />);
@@ -28,4 +28,12 @@ it("never uses an arbitrary path or substitutes a similar token or a different c
   expect(dexChartUrl(id.replace("solana:", "ethereum:"))).toBeNull();
   expect(dexChartUrl(id.replace("pool:", "symbol:"))).toBeNull();
   expect(dexChartUrl(id.replace("pool:", "curve:"))?.pair).toBe(dexChartUrl(id)?.pair);
+});
+it("clears its opening message even when an eager frame loads before hydration", () => {
+  vi.useFakeTimers();
+  render(<TerminalChart marketId={id} native={null} />);
+  expect(screen.getByText("Opening DEX Screener chart…")).toBeInTheDocument();
+  act(() => vi.advanceTimersByTime(6_000));
+  expect(screen.queryByText("Opening DEX Screener chart…")).toBeNull();
+  expect(screen.getByRole("button", { name: "Native 1s" })).toBeVisible();
 });
