@@ -376,12 +376,14 @@ export function createHistoryService(deps: HistoryDeps) {
     }
   }
 
-  async function decodeDenseSlot(e: Entry) {
-    if (liveReady(e) || now() - denseSlotLastAt < DENSE_SLOT_COOLDOWN_MS) return;
+  async function decodeDenseSlot(e: Entry, lane: "live" | "catchup") {
+    // On a busy launch, incoming hints can prevent the historical batch path ever running.
+    // Batch a confirmed slot only when enough *live* hints share it, using the same global RPC cap.
+    if (now() - denseSlotLastAt < DENSE_SLOT_COOLDOWN_MS || (lane === "catchup" && liveReady(e))) return;
     const eligible = new Map<number, SigMeta[]>();
     const at = now();
     for (const s of e.open) {
-      if (s.busy || s.prio === 0 || s.nextTryAt > at || !Number.isSafeInteger(s.slot) || s.slot <= 0 || e.denseSlotsTried.has(s.slot)) continue;
+      if (s.busy || (lane === "live" ? s.prio !== 0 : s.prio === 0) || s.nextTryAt > at || !Number.isSafeInteger(s.slot) || s.slot <= 0 || e.denseSlotsTried.has(s.slot)) continue;
       const list = eligible.get(s.slot) ?? [];
       if (list.length < DENSE_SLOT_MAX_MATCHES) list.push(s);
       eligible.set(s.slot, list);
@@ -397,7 +399,7 @@ export function createHistoryService(deps: HistoryDeps) {
     for (const s of known) s.busy = true;
     stats.denseSlotReads++;
     try {
-      const block = await deps.rpc<any>("getBlock", [slot, { encoding: "json", commitment: "confirmed", transactionDetails: "full", maxSupportedTransactionVersion: 1, rewards: false }], 2);
+      const block = await deps.rpc<any>("getBlock", [slot, { encoding: "json", commitment: "confirmed", transactionDetails: "full", maxSupportedTransactionVersion: 1, rewards: false }], lane === "live" ? 0 : 2);
       e.lastRpcAt = now();
       if (!Number.isSafeInteger(block?.blockTime) || !Array.isArray(block?.transactions)) return;
       const candidates = new Map(known.map((s) => [s.signature, s]));
@@ -409,7 +411,7 @@ export function createHistoryService(deps: HistoryDeps) {
           // The cold market may have already seeded its first verified swap. Reconcile that known
           // transaction's position as well, so a dense slot doesn't revert to listing-rank order.
           const existing = e.sigs.get(signature);
-          if (existing?.done && existing.slot === slot) {
+          if (existing?.slot === slot) {
             learnIndex(e, { signature, slot, transactionIndex: txIndex, err: tx.meta.err, blockTime: block.blockTime });
           }
           continue;
@@ -446,13 +448,16 @@ export function createHistoryService(deps: HistoryDeps) {
         if (!result?.value) throw new Error("PumpSwap pool account not returned by RPC; retrying verification");
         e.pool = verifyPoolAccount(e.curve, e.mint, result.value);
       }
+      // A quiet market still starts with individual live hints. A burst of eligible live work
+      // gets a shared-budget batch before more per-signature RPC reads drain the queue.
+      await decodeDenseSlot(e, "live");
       await decodeTransactions(e, 0, 10);                 // live hints first
       if (scanDue(e)) await scanSignatures(e);            // newest signatures (gap-safe catch-up)
       // A first visible exact Swap candle must not sit behind an older-priority full-block request.
       // A capped first slice is only for cold PumpSwap markets, uses the same transaction validator,
       // and promptly gives way to the normal recent/backfill scheduler.
       if (e.kind === "amm" && e.verified === 0) await decodeTransactions(e, 1, 2, true);
-      await decodeDenseSlot(e);
+      await decodeDenseSlot(e, "catchup");
       await decodeTransactions(e, 1, TX_PER_REFRESH);     // live > recent (newest first: first visible candles)
       await decodeTransactions(e, 2, BACKFILL_TX_PER_REFRESH); // then a bounded slice of older backfill
       if (backfillDue(e)) await backfillPage(e);          // progressively list older signatures
