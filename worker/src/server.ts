@@ -9,6 +9,9 @@ import type { Market, Store } from "./store.ts";
 import { history, onHistoryChange } from "./history/index.ts";
 import { createIndexedMinutes } from "./history/indexedMinutes.ts";
 import { createOnDemandChartMarkets } from "./restore.ts";
+import { createCanonicalChartLookup } from "./history/restoreCanonicalPool.ts";
+import { rpc, rpcCoolingDown } from "./history/rpc.ts";
+import { pair } from "./dexscreener.ts";
 
 const PUMP_INITIAL_VIRTUAL_SOL = 30;
 const indexed = createIndexedMinutes();
@@ -48,11 +51,20 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
   };
 
   const archivedMarkets = createOnDemandChartMarkets({ configuration: process.env.PUBLIC_MARKET_CATALOG });
+  const canonicalCharts = createCanonicalChartLookup({
+    enabled: process.env.ENABLE_CANONICAL_CHART_LOOKUP === "true",
+    cooling: rpcCoolingDown, indexPair: pair, rpc,
+  });
+  const chartMarket = async (id: string) => {
+    const knownMarket = store.markets.get(id) ?? await archivedMarkets.get(id);
+    const resolved = store.markets.get(id) ?? knownMarket ?? await canonicalCharts.get(id);
+    return store.markets.get(id) ?? resolved;
+  };
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url ?? "/", "http://x");
     const p = u.pathname;
     if (p === "/health") return json(req, res, 200, { ok: true, t: Date.now() });
-    if (p === "/status") return json(req, res, 200, { ...statusFn(), indexedMinutes: indexed.stats });
+    if (p === "/status") return json(req, res, 200, { ...statusFn(), indexedMinutes: indexed.stats, canonicalChartLookup: canonicalCharts.stats });
     if (p === "/api/snapshot") {
       const list = [...store.markets.values()].sort((a, b) => b.launchedAt - a.launchedAt).slice(0, 600).map((m) => summary(store, m));
       return json(req, res, 200, { seq: store.seq, reference: reference(), markets: list });
@@ -67,9 +79,9 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
     if (mm) {
       let id: string;
       try { id = decodeURIComponent(mm[1]); } catch { return json(req, res, 400, { error: "invalid market id" }); }
-      const m = store.markets.get(id) ?? await archivedMarkets.get(id);
+      const m = await chartMarket(id);
       if (!m) {
-        const transient = archivedMarkets.enabled && /^solana:(curve|pool):[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id) && !archivedMarkets.definitelyMissing(id);
+        const transient = canonicalCharts.pending(id) || (archivedMarkets.enabled && /^solana:(curve|pool):[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id) && !archivedMarkets.definitelyMissing(id));
         return json(req, res, transient ? 503 : 404, { error: transient ? "Older market lookup temporarily unavailable; retry shortly" : "market not available from this worker" });
       }
       const siblings = (store.byMint.get(m.mint) ?? []).map((i) => store.markets.get(i)).filter(Boolean).map((x) => summary(store, x!));
@@ -114,10 +126,14 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       const tf = u.searchParams.get("tf") ?? "1m";
       const sec = INTERVALS[tf];
       if (!Object.hasOwn(INTERVALS, tf)) return json(req, res, 400, { error: "unsupported timeframe" });
-      const cachedMarket = store.markets.get(id) ?? await archivedMarkets.get(id);
+      const cachedMarket = await chartMarket(id);
       const h = history(store.markets.get(id) ?? cachedMarket ?? undefined, id, sec, { retry: u.searchParams.get("retry") === "1" });
       const delivery = (h as { live?: { state: string } }).live?.state === "streaming" ? "live+polled" : "polled";
-      const body = { market: id, tf, quoteCcy: "SOL", delivery, ...h };
+      const checkingCanonical = !cachedMarket && h.state === "unknown_market" && canonicalCharts.pending(id);
+      const pendingDetail = "Checking the exact pool via a bounded finalized Solana lookup. Native history is not yet available.";
+      const body = { market: id, tf, quoteCcy: "SOL", delivery, ...h, ...(checkingCanonical
+        ? { state: "unavailable", support: { status: "pool_verification_pending", detail: pendingDetail }, error: pendingDetail }
+        : {}) };
       const archive = (h as { archive?: { swaps?: number } }).archive;
       // Archive candles enlarge repeated live history responses. Compress only that path for browsers.
       const gzipAccepted = (req.headers["accept-encoding"] ?? "").split(",").some((encoding) =>
