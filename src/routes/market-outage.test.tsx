@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FeedStatus, MarketSummary } from "@/lib/feed/types";
+import { updateSavedChart } from "@/lib/chart/revisit";
 import { testMarket } from "@/test/market-fixture";
 
 const state = vi.hoisted(() => ({
@@ -32,7 +33,7 @@ import { Route } from "./m.$marketId";
 const Terminal = Route.options.component;
 
 afterEach(() => {
-  cleanup(); state.markets.clear(); state.status = "connected"; state.marketId = "solana:amm:test";
+  cleanup(); window.localStorage.clear(); state.markets.clear(); state.status = "connected"; state.marketId = "solana:amm:test";
   state.workerUrl = null; state.mounts = 0; state.unmounts = 0; vi.clearAllMocks();
 });
 const terminal = () => { if (!Terminal) throw new Error("Missing terminal"); return <Terminal />; };
@@ -56,6 +57,27 @@ describe("known market through outages", () => {
     render(terminal());
     expect(state.mounts).toBe(0);
     expect(screen.getByText("Never-connected setup")).toBeInTheDocument();
+  });
+
+  it("paints a saved 1s chart with the worker asleep and hands off without losing range", () => {
+    state.marketId = "solana:pool:Hx48NzUo263Cy9Kgeggg542vmsB2iogPTJwCq2t8iGuR";
+    state.status = "setup";
+    state.connected = false;
+    const now = Date.now();
+    updateSavedChart({market:state.marketId,tf:"1s",source:"solana-rpc:pumpswap-buy-sell-event",
+      marketKind:"amm",poolVerified:true,support:{status:"pool_verified",detail:null},state:"partial",
+      coverage:"in_progress",swaps:1,provisionalSwaps:0, lastSuccessAt:now, completedAt:null,error:null,
+      candles:[{t:Math.floor(now/1000)-1,o:1,h:1,l:1,c:1,v:1,buys:1,sells:0}]});
+    const page = render(terminal());
+    expect(screen.getByText(/Waiting for live market details/)).toBeInTheDocument();
+    expect(state.connected).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name:"Range 0" }));
+    state.markets.set(state.marketId, {...testMarket(),id:state.marketId});
+    state.status = "connected";
+    page.rerender(terminal());
+    expect(screen.getByRole("button", {name:"Range 42"})).toBeInTheDocument();
+    expect(state.mounts).toBe(1);
+    expect(state.unmounts).toBe(0);
   });
 
   it("a failed offline market reload does not discard the known market or unmount the chart", async () => {

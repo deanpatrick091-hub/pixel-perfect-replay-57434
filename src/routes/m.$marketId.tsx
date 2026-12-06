@@ -1,11 +1,13 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { useFeed } from "@/lib/feed/client";
-import { marketUsd, quoteUsd, type MarketSummary } from "@/lib/feed/types";
-import { fmtAge, fmtCompact, fmtPrice, fmtQty, shortAddr } from "@/lib/format";
+import { quoteUsd } from "@/lib/feed/types";
+import { fmtAge, fmtPrice, fmtQty, shortAddr } from "@/lib/format";
 import { SetupState } from "@/components/terminal/AppShell";
-import { CopyButton, Delta, ExplorerLink, FeedBadge, StatusDot, TokenAvatar } from "@/components/terminal/bits";
+import { CopyButton, ExplorerLink, FeedBadge, StatusDot, TokenAvatar } from "@/components/terminal/bits";
+import { readSavedChart, type SavedChart } from "@/lib/chart/revisit";
+import { DexMarketStats } from "@/components/terminal/DexMarketStats";
 import { PriceChart } from "@/components/terminal/PriceChart";
 import { OrderTicket } from "@/components/terminal/OrderTicket";
 import { cn } from "@/lib/utils";
@@ -29,6 +31,8 @@ function Terminal() {
   const feed = useFeed(`market:${marketId}`);
   const navigate = useNavigate();
   const [loaded, setLoaded] = useState<"loading" | "ok" | "missing">("loading");
+  const [saved, setSaved] = useState<SavedChart | null>(null);
+  useEffect(() => { setSaved(readSavedChart(marketId)); }, [marketId]);
   const [mobileTab, setMobileTab] = useState<"chart" | "tape" | "trade">("chart");
 
   useEffect(() => {
@@ -44,7 +48,9 @@ function Terminal() {
   }, [marketId, feed.workerUrl, feed]);
 
   const m = feed.markets.get(marketId);
-  if (!m) {
+  const exactSaved = saved?.market === marketId ? saved : null;
+  // A saved chart is public data only. Never create a synthetic MarketSummary or order ticket.
+  if (!m && !exactSaved) {
     if (feed.status === "setup") return <SetupState reason={feed.setupReason} />;
     return (
       <div className="grid h-full place-items-center p-6 text-sm text-muted-foreground">
@@ -52,14 +58,13 @@ function Terminal() {
       </div>
     );
   }
-  const tape = feed.tapes.get(marketId) ?? [];
-  const u = marketUsd(m, feed.reference);
-  const siblings = [...feed.markets.values()].filter((x) => x.mint === m.mint);
-  const dest = m.migratedTo ? feed.markets.get(m.migratedTo) : null;
+  const tape = m ? feed.tapes.get(marketId) ?? [] : [];
+  const siblings = [...feed.markets.values()].filter((x) => x.mint === m?.mint);
+  const dest = m?.migratedTo ? feed.markets.get(m.migratedTo) : null;
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-3 py-2">
+      {m ? <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-3 py-2">
         <div className="flex items-center gap-2">
           <TokenAvatar m={m} size={32} />
           <div>
@@ -74,11 +79,7 @@ function Terminal() {
             </div>
           </div>
         </div>
-        <div>
-          <div className="num text-lg font-semibold">{fmtPrice(u.priceUsd)}</div>
-          <div className="num text-[11px] text-muted-foreground">{fmtPrice(m.priceQuote, "")} {m.quoteCcy}</div>
-        </div>
-        <Stats m={m} u={u} />
+        <DexMarketStats m={m} workerUrl={feed.workerUrl} />
         <div className="ml-auto flex items-center gap-2 text-xs">
           <label className="flex items-center gap-1 text-muted-foreground">Pool
             <select value={m.id} onChange={(e) => navigate({ to: "/m/$marketId", params: { marketId: e.target.value } })} className="rounded border border-border bg-surface px-1 py-0.5 text-foreground">
@@ -87,16 +88,18 @@ function Terminal() {
           </label>
           <StatusDot status={feed.status} lastAt={feed.lastMessageAt} />
         </div>
-      </div>
+      </div> : <div role="status" className="border-b border-border px-3 py-2 text-xs text-muted-foreground">
+        Saved market chart ({marketId.split(":").at(-1)}) · Waiting for live market details. Paper orders are unavailable.
+      </div>}
 
-      {feed.status !== "connected" && (
+      {m && feed.status !== "connected" && (
         <div role="status" className="border-b border-border bg-paper px-3 py-1.5 text-xs text-paper-foreground">
           {feed.status === "setup" ? `Offline · ${feed.setupReason}` : feed.status === "stale" ? "Market feed is stale." : "Market feed reconnecting."}
           {" "}Showing last received market data and available chart history. Paper orders paused until live data resumes.
         </div>
       )}
 
-      {m.status === "migrated" && (
+      {m?.status === "migrated" && (
         <div className="flex items-center gap-2 border-b border-border bg-paper px-3 py-1.5 text-xs text-paper-foreground">
           This bonding curve completed and migrated. Its history stays here; new trading happens on the destination pool.
           {dest ? (
@@ -105,17 +108,17 @@ function Terminal() {
         </div>
       )}
 
-      <div className="flex border-b border-border lg:hidden" role="tablist">
+      {m && <div className="flex border-b border-border lg:hidden" role="tablist">
         {(["chart", "tape", "trade"] as const).map((t) => (
           <button key={t} role="tab" aria-selected={mobileTab === t} onClick={() => setMobileTab(t)} className={cn("flex-1 py-2 text-xs capitalize", mobileTab === t ? "border-b-2 border-primary" : "text-muted-foreground")}>{t}</button>
         ))}
-      </div>
+      </div>}
 
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[1fr_240px]">
+      <div className={cn("grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)]", m && "lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[1fr_240px]")}>
         <div className={cn("min-h-[320px] min-w-0 border-border lg:border-r lg:border-b", mobileTab !== "chart" && "hidden lg:block")}>
-          <PriceChart marketId={m.id} quoteCcy={m.quoteCcy} tick={tape[0]?.receivedAt ?? 0} liveTrades={m.tradeFeed === "live"} headerPrice={m.priceQuote} headerAt={m.stateUpdatedAt} headerSource={m.quoteModel === "cpmm_reserves" ? "DEX Screener pool price" : "curve reserves"} />
+          <PriceChart key={marketId} saved={exactSaved} marketId={marketId} quoteCcy={m?.quoteCcy ?? "SOL"} tick={tape[0]?.receivedAt ?? 0} liveTrades={m?.tradeFeed === "live"} />
         </div>
-        <aside className={cn("scroll-thin overflow-y-auto border-border lg:row-span-2", mobileTab !== "trade" && "hidden lg:block")}>
+        {m && <><aside className={cn("scroll-thin overflow-y-auto border-border lg:row-span-2", mobileTab !== "trade" && "hidden lg:block")}>
           <OrderTicket m={m} reference={feed.reference} feedConnected={feed.status === "connected"} />
         </aside>
         <div className={cn("flex min-h-0 flex-col border-border lg:border-r", mobileTab !== "tape" && "hidden lg:flex")}>
@@ -143,28 +146,8 @@ function Terminal() {
               </tbody>
             </table>
           </div>
-        </div>
+        </div></>}
       </div>
-    </div>
-  );
-}
-
-function Stats({ m, u }: { m: MarketSummary; u: ReturnType<typeof marketUsd> }) {
-  const s = m.stats;
-  const cell = (label: string, v: ReactNode) => (
-    <div className="flex flex-col"><span className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span><span className="num text-xs">{v}</span></div>
-  );
-  return (
-    <div className="flex flex-wrap gap-4">
-      {cell("5m", <Delta v={s?.["5m"].changePct} />)}
-      {cell("1h", <Delta v={s?.["1h"].changePct} />)}
-      {cell("24h", <Delta v={s?.["24h"].changePct} />)}
-      {cell("Mkt cap", fmtCompact(u.mcapUsd))}
-      {cell("FDV", fmtCompact(u.fdvUsd))}
-      {cell("Pool liquidity", fmtCompact(u.liquidityUsd))}
-      {cell("Vol 1h", fmtCompact(u.volUsd("1h")))}
-      {cell("B/S 1h", <><span className="text-up">{s?.["1h"].buys ?? 0}</span>/<span className="text-down">{s?.["1h"].sells ?? 0}</span></>)}
-      {m.curveProgress != null && cell("Curve", `${(m.curveProgress * 100).toFixed(1)}%`)}
     </div>
   );
 }

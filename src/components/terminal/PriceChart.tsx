@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { feed } from "@/lib/feed/client";
+import { updateSavedChart, type SavedChart } from "@/lib/chart/revisit";
 import type { Candle, ChartHistory } from "@/lib/feed/types";
 import { useChartHistory } from "@/lib/feed/useChartHistory";
 import { BAR_SPACING, RIGHT_OFFSET, fitRange, initialRange, preservedRange } from "@/lib/chart/viewport";
@@ -34,13 +35,13 @@ const ago = (ms: number | null | undefined, now: number) => {
 type Tone = "live" | "ok" | "warn" | "bad";
 
 /** `header*`: the token page's own pool price (same SOL-per-token unit) for a disclosed same-unit comparison only. */
-export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice = null, headerAt = null, headerSource = null }: {
-  marketId: string; quoteCcy: string; tick: number; liveTrades: boolean; headerPrice?: number | null; headerAt?: number | null; headerSource?: string | null;
+export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice = null, headerAt = null, headerSource = null, saved = null }: {
+  marketId: string; quoteCcy: string; tick: number; liveTrades: boolean; headerPrice?: number | null; headerAt?: number | null; headerSource?: string | null; saved?: SavedChart | null;
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const el = useRef<HTMLDivElement>(null);
   const api = useRef<{ chart: any; candles: any; buyVolume: any; sellVolume: any; up: string; down: string; dojis: ReturnType<typeof createDojiPrimitive> } | null>(null);
-  const [tf, setTf] = useState<(typeof TIMEFRAMES)[number]>("1m");
+  const [tf, setTf] = useState<(typeof TIMEFRAMES)[number]>(saved?.market === marketId ? "1s" : "1m");
   const [ready, setReady] = useState(false);
   const [chartError, setChartError] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -110,8 +111,9 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     return () => { disposed = true; api.current?.chart.remove(); api.current = null; };
   }, []);
 
-  const hist = useChartHistory(marketId, tf, fetchHistory, ready && visible, feed.onChart);
+  const hist = useChartHistory(marketId, tf, fetchHistory, visible, feed.onChart);
   const h: ChartHistory | null = hist.data;
+  useEffect(() => { if (h && !hist.cached) updateSavedChart(h); }, [h, hist.cached]);
   const historyOff = h?.state === "unsupported" || h?.state === "unknown_market";
   const useLive = h?.state === "unsupported" && liveTrades;
 
@@ -126,7 +128,9 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     return () => { cancelled = true; clearTimeout(t); };
   }, [useLive, ready, marketId, tf, tick]);
 
-  const list: Candle[] = useMemo(() => (useLive ? live?.candles ?? [] : h?.candles ?? []), [useLive, live, h]);
+  const showSaved = tf === "1s" && saved?.market === marketId && !useLive && !historyOff &&
+    h?.coverage !== "complete" && (!h?.candles.length || h.candles.at(-1)!.t < saved.candles.at(-1)!.t);
+  const list: Candle[] = useMemo(() => (showSaved ? saved!.candles : useLive ? live?.candles ?? [] : h?.candles ?? []), [useLive, live, h, showSaved, saved]);
   const viewKey = `${marketId}|${tf}|${useLive ? "live" : "hist"}|${gapMode}`;
   const expanded = useMemo(() => seriesRows(list, INTERVALS[tf] ?? 60, gapMode), [list, tf, gapMode]);
   const precision = useMemo(() => priceDigits(list), [list]);
@@ -211,7 +215,9 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
       if (!prev || !prev.length) resetView(rows.length);
       else if (!manualView.current || tracking) {
         const end = rows.length - 1 + RIGHT_OFFSET;
-        if (logical && manualView.current) ts.setVisibleLogicalRange({ from: end - (logical.to - logical.from), to: end });
+        // Keep the current zoom even before the first drag. Recomputing sparse spacing as
+        // older rows arrive makes already-painted candles slide during catch-up.
+        if (logical) ts.setVisibleLogicalRange({ from: end - (logical.to - logical.from), to: end });
         else resetView(rows.length);
       }
       else {
@@ -259,10 +265,13 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     return { tone: streaming && h.coverage === "complete" && !h.provisionalSwaps ? "live" : h.state === "partial" && !(h.pendingTransactions ?? 0) ? "warn" : "ok", text: `${mode} · ${cov} · ${head}${scanning}${unverified}${h.refreshing ? " · refreshing" : ""}${gaps ? ` · ${gaps}` : ""}` };
   })();
   // Instant paint from this session's cache: say so until the first fresh response for this market/timeframe.
-  const status = hist.cached && h && !historyOff && !useLive
+  const status: { tone: Tone; text: string; retry?: boolean } = showSaved
+    ? { tone: "warn", text: `Saved 1s chart · ${ago(saved!.at, now)} · verified swaps only, live history catching up` }
+    : hist.cached && h && !historyOff && !useLive
     ? { ...baseStatus, text: `Cached snapshot from ${ago(hist.fetchedAt, now)} · refreshing · ${baseStatus.text}` } : baseStatus;
 
   const diag = ((): string[] => {
+    if (showSaved) return ["Saved verified swaps from an earlier visit. The visible window may have missing swaps; saved chart data is not used for execution."];
     if (!h || historyOff) return h?.error ? [h.error] : [];
     const out: string[] = [];
     if (gapMode === "compact" && expanded.gaps) out.push(`Compact view: ${expanded.gaps} ${tf} intervals ${complete ? "with no swaps (quiet)" : "with no loaded swaps (history incomplete, so swaps may exist there)"} are compressed so traded candles sit side by side. Each candle keeps its real timestamp and OHLC; nothing is joined or filled. Switch "Gaps" to "Time" for real time spacing.`);
