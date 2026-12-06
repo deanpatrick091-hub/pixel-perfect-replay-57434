@@ -14,6 +14,7 @@ import { PracticeTicket } from "@/components/terminal/PracticeTicket";
 import { PracticeFillRail } from "@/components/terminal/PracticeFillRail";
 import { usePractice } from "@/lib/practice/store";
 import type { PracticeQuote } from "@/lib/practice/ledger";
+import { marketPracticeQuote, usePairQuote } from "@/lib/practice/pair-quote";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/m/$marketId")({
@@ -61,6 +62,7 @@ function Terminal() {
   }, [marketId, workerUrl, feed]);
 
   const m = feed.markets.get(marketId);
+  const orderQuote = usePairQuote(m, practiceQuote) ?? marketPracticeQuote(m, feed.reference);
   const exactSaved = saved?.market === marketId ? saved : null;
   // A saved chart is public data only. Never create a synthetic MarketSummary or order ticket.
   const hasDexRoute = dexChartUrl(marketId) !== null;
@@ -130,7 +132,7 @@ function Terminal() {
           } />
         </div>
         {m && <><aside className={cn("scroll-thin overflow-y-auto border-border lg:row-span-2", mobileTab !== "trade" && "hidden lg:block")}>
-          <PracticeTicket key={m.id} m={m} quote={practiceQuote?.marketId === m.id ? practiceQuote : null} showFills={showFills} />
+          <PracticeTicket key={m.id} m={m} quote={orderQuote} showFills={showFills} />
         </aside>
         <div className={cn("flex min-h-0 flex-col border-border lg:border-r", mobileTab !== "tape" && "hidden lg:flex")}>
           <div className="flex items-center gap-2 border-b border-border px-2 py-1 text-xs">
