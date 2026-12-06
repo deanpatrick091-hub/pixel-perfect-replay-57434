@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { cleanup, render, screen, within, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PracticeAccount } from "@/lib/practice/ledger";
 import { PracticePortfolio } from "./PracticePortfolio";
@@ -17,7 +17,7 @@ const account = (): PracticeAccount => ({
   },
 });
 
-afterEach(() => { cleanup(); state.ready = true; state.failure = false; feed.workerUrl = null; vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); state.ready = true; state.failure = false; feed.workerUrl = null; vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe("practice portfolio", () => {
   it("separates virtual cash and realised results from estimated value", () => {
     state.account = account();
@@ -53,6 +53,28 @@ describe("practice portfolio", () => {
     expect(screen.getByText("$9,900.00")).toBeInTheDocument();
     expect(screen.queryByText("Equity (est.)")).not.toBeInTheDocument();
     await waitFor(() => expect(f).toHaveBeenCalledWith(`https://worker.example/api/dex-stats?market=${encodeURIComponent(marketId)}`, expect.objectContaining({ credentials: "omit", redirect: "error" })));
+  });
+
+  it("reprices open P&L on the next five-second batch and leaves closed P&L alone", async () => {
+    vi.useFakeTimers();
+    const address = "CTLNjAh25zM5kBa3z3WucrMfsax8DYKa1v4hFRnPZg2o";
+    const mint = "DdXjuQjAHLeZRurBgQqdPZm8t6Asr7DxaYDcFVWLpump";
+    const marketId = `solana:pool:${address}`;
+    state.account = { ...account(), positions: { [mint]: { mint, marketId, symbol: "DEMO", qty: 10, costUsd: 90, lastFillUsd: 2 } } };
+    let price = "3";
+    const f = vi.fn(async () => new Response(JSON.stringify({pairs: [{chainId:"solana",dexId:"pumpswap",pairAddress:address,
+      baseToken:{address:mint},quoteToken:{address:"So11111111111111111111111111111111111111112"},priceUsd:price,priceNative:"0.05"}]})));
+    vi.stubGlobal("fetch", f);
+    await act(async () => { render(<PracticePortfolio />); });
+    expect(screen.getByText("$9,930.00")).toBeInTheDocument();
+    price="4";
+    await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+    expect(f).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("$9,940.00")).toBeInTheDocument();
+    expect(screen.getByText("$9,900.00")).toBeInTheDocument();
+    expect(screen.getByText("$14.00")).toBeInTheDocument();
   });
 
   it("does not display an assumed balance while the browser ledger is loading or unavailable", () => {

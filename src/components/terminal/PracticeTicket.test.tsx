@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { applyPracticeOrder, newPractice, type PracticeAccount, type PracticeOrder, type PracticeQuote } from "@/lib/practice/ledger";
 import { testMarket } from "@/test/market-fixture";
@@ -6,7 +6,7 @@ import { testMarket } from "@/test/market-fixture";
 const mock = vi.hoisted(() => ({ use: vi.fn(), place: vi.fn() }));
 vi.mock("@/lib/practice/store", () => ({ usePractice: mock.use, placePractice: mock.place }));
 import { PracticeTicket } from "./PracticeTicket";
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 const m = {
   ...testMarket(), id: "solana:pool:Hx48NzUo263Cy9Kgeggg542vmsB2iogPTJwCq2t8iGuR",
@@ -15,6 +15,7 @@ const m = {
 };
 const quote = (): PracticeQuote => ({ marketId: m.id, mint: m.mint, symbol: "TEST", usd: 2, sol: .02, at: Date.now() - 100 });
 it("buys and sells on an exact current practice quote without a wallet or a live tape", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ pairs: [] }))));
   let account: PracticeAccount = newPractice();
   mock.use.mockImplementation(() => ({ account, ready: true, failure: false }));
   mock.place.mockImplementation(async (o:PracticeOrder, q:PracticeQuote) => {
@@ -46,5 +47,24 @@ it("does not place an order if the saved ledger or exact quote is unavailable", 
   expect(screen.getByRole("button",{name:"Paper buy"})).toBeDisabled();
   page.rerender(<PracticeTicket m={m} quote={{...quote(),at:Date.now()-90000}} />);
   expect(screen.getByRole("button",{name:"Paper buy"})).toBeDisabled();
+  expect(mock.place).not.toHaveBeenCalled();
+});
+
+it("refreshes open P&L separately from the fill quote", async () => {
+  vi.useFakeTimers();
+  const q = quote();
+  const account = applyPracticeOrder(newPractice(),{id:"demo-pos",marketId:m.id,mint:m.mint,side:"buy",amount:100},q).account;
+  mock.use.mockReturnValue({account,ready:true,failure:false});
+  let price="3";
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({pairs:[{chainId:"solana",dexId:"pumpswap",
+    pairAddress:m.address,baseToken:{address:m.mint},quoteToken:{address:"So11111111111111111111111111111111111111112"},
+    priceUsd:price,priceNative:"0.05"}]}))));
+  await act(async () => { render(<PracticeTicket m={m} quote={q} />); });
+  expect(screen.getByText("$48.50")).toBeInTheDocument();
+  price="4";
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(screen.getByText("$98.00")).toBeInTheDocument();
+  expect(screen.getByText("$2.0000")).toBeInTheDocument();
+  expect(screen.getByText("$9,900.00")).toBeInTheDocument();
   expect(mock.place).not.toHaveBeenCalled();
 });
