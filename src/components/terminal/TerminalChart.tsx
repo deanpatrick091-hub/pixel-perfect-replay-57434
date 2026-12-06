@@ -1,0 +1,56 @@
+import { useState, type ReactNode } from "react";
+import { ExternalLink } from "lucide-react";
+import { Button } from "@/components/ui/button";
+
+const SOLANA_MARKET = /^solana:(?:curve|pool):([1-9A-HJ-NP-Za-km-z]{32,44})$/;
+
+export function dexChartUrl(marketId: string) {
+  const address = SOLANA_MARKET.exec(marketId)?.[1];
+  if (!address) return null;
+  const pair = `https://dexscreener.com/solana/${address}`;
+  // DEX Screener's “Embed this chart” widget. No private endpoints, symbol search, or market substitution.
+  const query = new URLSearchParams({
+    embed: "1", loadChartSettings: "0", trades: "0", tabs: "0", info: "0",
+    chartLeftToolbar: "0", chartDefaultOnMobile: "1", chartTheme: "dark",
+    theme: "dark", chartStyle: "0", chartType: "usd", interval: "1S",
+  });
+  return { pair, embed: `${pair}?${query}` };
+}
+
+function DexFrame({ src }: { src: string }) {
+  const [loaded, setLoaded] = useState(false);
+  return <div className="relative min-h-0 flex-1 bg-background">
+    {!loaded && <div role="status" className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-muted-foreground">
+      Opening DEX Screener chart…
+    </div>}
+    <iframe title="DEX Screener chart for this exact market" src={src} loading="eager" referrerPolicy="no-referrer"
+      className="relative h-full w-full border-0" onLoad={() => setLoaded(true)} />
+  </div>;
+}
+
+export function TerminalChart({ marketId, native }: {
+  marketId: string;
+  /** Native view is isolated from the external embed and remains chart-only. */
+  native: ReactNode;
+}) {
+  const dex = dexChartUrl(marketId);
+  const [mode, setMode] = useState<"dex" | "native">("dex");
+  const [nativeOpened, setNativeOpened] = useState(false);
+  if (!dex) return native;
+  return <section aria-label="Market chart" className="flex h-full min-h-[320px] flex-col">
+    <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-2 text-xs">
+      <div className="flex min-w-0 items-center gap-1 py-0.5" role="group" aria-label="Chart source">
+        <Button variant="ghost" size="xs" aria-pressed={mode === "dex"} onClick={() => setMode("dex")}
+          className="h-auto whitespace-nowrap rounded px-2 py-1.5 text-muted-foreground hover:text-foreground aria-pressed:bg-surface-2 aria-pressed:text-foreground">DEX Screener</Button>
+        <Button variant="ghost" size="xs" aria-pressed={mode === "native"} onClick={() => { setNativeOpened(true); setMode("native"); }}
+          className="h-auto whitespace-nowrap rounded px-2 py-1.5 text-muted-foreground hover:text-foreground aria-pressed:bg-surface-2 aria-pressed:text-foreground">Native 1s</Button>
+      </div>
+      <a href={dex.pair} target="_blank" rel="noreferrer" aria-label="Open this exact market on DEX Screener"
+        className="ml-auto inline-flex shrink-0 items-center gap-1 px-1 text-muted-foreground hover:text-foreground">
+        <span className="hidden sm:inline">Open pair</span><ExternalLink aria-hidden className="size-3.5" />
+      </a>
+    </div>
+    {mode === "dex" && <DexFrame src={dex.embed} />}
+    {nativeOpened && <div hidden={mode !== "native"} className="min-h-0 flex-1">{native}</div>}
+  </section>;
+}

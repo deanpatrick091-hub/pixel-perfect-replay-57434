@@ -71,6 +71,9 @@ describe("known market through outages", () => {
     const page = render(terminal());
     expect(screen.getByText(/Waiting for live market details/)).toBeInTheDocument();
     expect(state.connected).toBe(false);
+    expect(screen.getByTitle("DEX Screener chart for this exact market")).toBeInTheDocument();
+    expect(state.mounts).toBe(0);
+    fireEvent.click(screen.getByRole("button", { name:"Native 1s" }));
     fireEvent.click(screen.getByRole("button", { name:"Range 0" }));
     state.markets.set(state.marketId, {...testMarket(),id:state.marketId});
     state.status = "connected";

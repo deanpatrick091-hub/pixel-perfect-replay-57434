@@ -9,6 +9,7 @@ import { CopyButton, ExplorerLink, FeedBadge, StatusDot, TokenAvatar } from "@/c
 import { readSavedChart, type SavedChart } from "@/lib/chart/revisit";
 import { DexMarketStats } from "@/components/terminal/DexMarketStats";
 import { PriceChart } from "@/components/terminal/PriceChart";
+import { dexChartUrl, TerminalChart } from "@/components/terminal/TerminalChart";
 import { OrderTicket } from "@/components/terminal/OrderTicket";
 import { cn } from "@/lib/utils";
 
@@ -30,27 +31,29 @@ function Terminal() {
   const { marketId } = Route.useParams();
   const feed = useFeed(`market:${marketId}`);
   const navigate = useNavigate();
+  const workerUrl = feed.workerUrl;
   const [loaded, setLoaded] = useState<"loading" | "ok" | "missing">("loading");
   const [saved, setSaved] = useState<SavedChart | null>(null);
   useEffect(() => { setSaved(readSavedChart(marketId)); }, [marketId]);
   const [mobileTab, setMobileTab] = useState<"chart" | "tape" | "trade">("chart");
 
   useEffect(() => {
-    if (!feed.workerUrl) return;
+    if (!workerUrl) return;
     let cancelled = false;
     setLoaded("loading");
-    void feed.loadMarket(marketId).then((m) => {
+    void feed.loadMarket(marketId, () => !cancelled).then((m) => {
       if (!cancelled) setLoaded(m ? "ok" : "missing");
     }).catch(() => {
       if (!cancelled) setLoaded("loading");
     });
     return () => { cancelled = true; };
-  }, [marketId, feed.workerUrl, feed]);
+  }, [marketId, workerUrl, feed]);
 
   const m = feed.markets.get(marketId);
   const exactSaved = saved?.market === marketId ? saved : null;
   // A saved chart is public data only. Never create a synthetic MarketSummary or order ticket.
-  if (!m && !exactSaved) {
+  const hasDexRoute = dexChartUrl(marketId) !== null;
+  if (!m && !exactSaved && !hasDexRoute) {
     if (feed.status === "setup") return <SetupState reason={feed.setupReason} />;
     return (
       <div className="grid h-full place-items-center p-6 text-sm text-muted-foreground">
@@ -88,8 +91,9 @@ function Terminal() {
           </label>
           <StatusDot status={feed.status} lastAt={feed.lastMessageAt} />
         </div>
-      </div> : <div role="status" className="border-b border-border px-3 py-2 text-xs text-muted-foreground">
-        Saved market chart ({marketId.split(":").at(-1)}) · Waiting for live market details. Paper orders are unavailable.
+      </div> : <div role="status" className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">{exactSaved ? "Saved market" : "Solana market"} · {shortAddr(marketId.split(":").at(-1) ?? "")}</span>
+        <span>{loaded === "missing" ? "Native market details unavailable" : "Waiting for live market details"}. Paper orders are unavailable.</span>
       </div>}
 
       {m && feed.status !== "connected" && (
@@ -116,7 +120,10 @@ function Terminal() {
 
       <div className={cn("grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)]", m && "lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[1fr_240px]")}>
         <div className={cn("min-h-[320px] min-w-0 border-border lg:border-r lg:border-b", mobileTab !== "chart" && "hidden lg:block")}>
-          <PriceChart key={marketId} saved={exactSaved} marketId={marketId} quoteCcy={m?.quoteCcy ?? "SOL"} tick={tape[0]?.receivedAt ?? 0} liveTrades={m?.tradeFeed === "live"} />
+          <TerminalChart key={marketId} marketId={marketId} native={
+            <PriceChart saved={exactSaved} marketId={marketId} quoteCcy={m?.quoteCcy ?? "SOL"} tick={tape[0]?.receivedAt ?? 0}
+              liveTrades={m?.tradeFeed === "live"} historyEnabled={Boolean(workerUrl)} defaultTimeframe="1s" />
+          } />
         </div>
         {m && <><aside className={cn("scroll-thin overflow-y-auto border-border lg:row-span-2", mobileTab !== "trade" && "hidden lg:block")}>
           <OrderTicket m={m} reference={feed.reference} feedConnected={feed.status === "connected"} />

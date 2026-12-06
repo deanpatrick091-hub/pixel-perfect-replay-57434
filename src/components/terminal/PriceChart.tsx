@@ -35,13 +35,13 @@ const ago = (ms: number | null | undefined, now: number) => {
 type Tone = "live" | "ok" | "warn" | "bad";
 
 /** `header*`: the token page's own pool price (same SOL-per-token unit) for a disclosed same-unit comparison only. */
-export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice = null, headerAt = null, headerSource = null, saved = null }: {
-  marketId: string; quoteCcy: string; tick: number; liveTrades: boolean; headerPrice?: number | null; headerAt?: number | null; headerSource?: string | null; saved?: SavedChart | null;
+export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice = null, headerAt = null, headerSource = null, saved = null, historyEnabled = true, defaultTimeframe }: {
+  marketId: string; quoteCcy: string; tick: number; liveTrades: boolean; headerPrice?: number | null; headerAt?: number | null; headerSource?: string | null; saved?: SavedChart | null; historyEnabled?: boolean; defaultTimeframe?: (typeof TIMEFRAMES)[number];
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const el = useRef<HTMLDivElement>(null);
   const api = useRef<{ chart: any; candles: any; buyVolume: any; sellVolume: any; up: string; down: string; dojis: ReturnType<typeof createDojiPrimitive> } | null>(null);
-  const [tf, setTf] = useState<(typeof TIMEFRAMES)[number]>(saved?.market === marketId ? "1s" : "1m");
+  const [tf, setTf] = useState<(typeof TIMEFRAMES)[number]>(defaultTimeframe ?? (saved?.market === marketId ? "1s" : "1m"));
   const [ready, setReady] = useState(false);
   const [chartError, setChartError] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -111,7 +111,7 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
     return () => { disposed = true; api.current?.chart.remove(); api.current = null; };
   }, []);
 
-  const hist = useChartHistory(marketId, tf, fetchHistory, visible, feed.onChart);
+  const hist = useChartHistory(marketId, tf, fetchHistory, visible && historyEnabled, feed.onChart);
   const h: ChartHistory | null = hist.data;
   useEffect(() => { if (h && !hist.cached) updateSavedChart(h); }, [h, hist.cached]);
   const historyOff = h?.state === "unsupported" || h?.state === "unknown_market";
@@ -309,7 +309,10 @@ export function PriceChart({ marketId, quoteCcy, tick, liveTrades, headerPrice =
   const emptyMsg = (() => {
     if (chartError || list.length) return null;
     if (useLive) return live ? <>No swaps observed for this market yet.<br />{live.note}</> : null;
-    if (!h) return <>No chart trades loaded yet · requesting on-chain history.</>;
+    if (!h) return <span role="status" className="inline-flex items-center gap-2">
+      <span aria-hidden className="size-3 animate-spin rounded-full border border-current border-t-transparent motion-reduce:animate-none" />
+      {hist.netErr ? "Reconnecting to chart history…" : historyEnabled ? "Loading chart data…" : "Connecting to chart history…"}
+    </span>;
     if (historyOff) return <>{h.error}</>;
     if (h.state === "empty") return <>No successful swaps found in this market's recent transactions.</>;
     if (h.state === "rate_limited") return <>Waiting for the free Solana RPC to allow more requests…</>;
