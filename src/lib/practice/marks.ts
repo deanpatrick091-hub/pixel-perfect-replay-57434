@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { safeServiceUrl } from "@/lib/feed/wake";
+import { fetchPairQuote } from "./pair-quote";
 import { QUOTE_MS, quoteIsFresh, type PracticePosition, type PracticeQuote } from "./ledger";
 
 const BATCH_SIZE = 6;
@@ -53,7 +54,7 @@ export function usePracticeMarks(positions: PracticePosition[], workerUrl: strin
             });
             // Honor the service's backpressure by skipping the rest of this round.
             if (res.status === 429 || res.status === 503) break;
-            const q = res.ok ? parsePracticeMark(await res.json(), position) : null;
+            const q = (res.ok ? parsePracticeMark(await res.json(), position) : null) ?? await fetchPairQuote(position, ctrl.signal);
             if (!disposed && !ctrl.signal.aborted && visible() && q) {
               setState(previous => {
                 const quotes = previous?.url === url ? previous.quotes : noMarks;
