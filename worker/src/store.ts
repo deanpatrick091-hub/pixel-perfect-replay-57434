@@ -4,6 +4,8 @@ import { pumpCurveProgress, PUMP_CURVE } from "../../src/lib/market/quote.ts";
 import { config } from "./config.ts";
 import type { NormalisedLaunch, NormalisedMigration, NormalisedSwap } from "./adapters/types.ts";
 
+export const CHART_ONLY_MIGRATION = "solana:migration:chart-only";
+
 export interface Market {
   id: string; chain: string; kind: "curve" | "amm"; address: string; mint: string; venue: string; quoteCcy: string;
   name: string | null; symbol: string | null; imageUri: string | null; launchedAt: number;
@@ -36,7 +38,9 @@ export class Store extends EventEmitter {
   dupes = 0;
 
   private touch(id: string, kind: string, data: unknown) {
-    this.dirty.add(id);
+    // Chart-only entries may be broadcast to viewers but must not overwrite persisted paper state.
+    if (this.markets.get(id)?.stateSource === CHART_ONLY_MIGRATION) this.dirty.delete(id);
+    else this.dirty.add(id);
     this.seq++;
     this.emit("event", { seq: this.seq, type: kind, marketId: id, data });
   }
@@ -95,7 +99,7 @@ export class Store extends EventEmitter {
     // AMM swaps go to the active AMM market for the mint; never into the retired curve's history.
     for (const id of ids) {
       const m = this.markets.get(id)!;
-      if (s.marketAddress ? m.kind === "curve" : m.kind === "amm" && m.status === "active") return m;
+      if (s.marketAddress ? m.kind === "curve" : m.kind === "amm" && m.status === "active" && m.stateSource !== CHART_ONLY_MIGRATION) return m;
     }
     return null;
   }
