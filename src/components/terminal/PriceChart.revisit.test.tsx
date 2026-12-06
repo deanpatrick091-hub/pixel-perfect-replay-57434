@@ -32,13 +32,13 @@ it("draws a saved chart before RPC resolves and keeps the initial zoom during ol
   const s: SavedChart = {market:"solana:pool:Hx48NzUo263Cy9Kgeggg542vmsB2iogPTJwCq2t8iGuR",kind:"amm",at:now,candles:[bar(sec),bar(sec+3)]};
   const view = () => <PriceChart marketId={s.market} saved={s} quoteCcy="SOL" tick={0} liveTrades={false} />;
   const page=render(view());
-  expect(await screen.findByText(/Saved 1s chart.*verified swaps only/)).toBeInTheDocument();
+  expect(await screen.findByText(/Saved 1s chart/)).toBeInTheDocument();
   await waitFor(()=>expect(mock.setData).toHaveBeenCalledTimes(1));
   expect(mock.setData.mock.calls[0]![0].map((x:{time:number})=>x.time)).toEqual([sec,sec+3]);
   mock.history={market:s.market,tf:"1s",state:"partial",coverage:"in_progress",source:"solana-rpc:pumpswap-buy-sell-event",
     marketKind:"amm",poolVerified:true,swaps:3,provisionalSwaps:0, candles:[bar(sec-5),...s.candles],error:null,lastSuccessAt:null,completedAt:null};
   page.rerender(view());
-  expect(await screen.findByText(/PumpSwap · 3 swaps/)).toBeInTheDocument();
+  expect(await screen.findByText(/history partial · 3 swaps/)).toBeInTheDocument();
   expect(mock.create).toHaveBeenCalledTimes(1);
   expect(mock.setData.mock.calls.at(-1)![0].map((x:{time:number})=>x.time)).toEqual([sec-5,sec,sec+3]);
   expect(mock.setRange.mock.calls.at(-1)![0]).toEqual({from:7-79,to:7});

@@ -25,7 +25,9 @@ test("renders exact DEX values and uses corresponding activity windows", async (
   const f=vi.fn(async (_url: string) => new Response(JSON.stringify(snapshot())));
   vi.stubGlobal("fetch", f);
   render(<DexMarketStats m={market} workerUrl="https://worker.example" />);
-  await screen.findByText(/DexScreener · exact pair/);
+  const pair = await screen.findByRole("link", { name: /View exact pair/ });
+  expect(pair).toHaveAttribute("href", `https://dexscreener.com/solana/${address}`);
+  expect(screen.queryByText(/DexScreener/)).not.toBeInTheDocument();
   expect(f.mock.calls[0]?.[0]).toContain(encodeURIComponent(m.id));
   expect(screen.getByText("$8.4K")).toHaveAttribute("title","$8,402.00");
   expect(screen.getByText("-0.53%")).toBeInTheDocument();

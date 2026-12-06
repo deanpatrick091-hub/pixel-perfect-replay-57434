@@ -26,19 +26,19 @@ export function PaperBadge({ className }: { className?: string }) {
 }
 
 const STATUS: Record<FeedStatus, { label: string; cls: string }> = {
-  checking: { label: "Checking", cls: "bg-muted-foreground" },
-  setup: { label: "Not connected", cls: "bg-warn" },
-  connecting: { label: "Connecting", cls: "bg-warn pulse-dot" },
+  checking: { label: "Updating", cls: "bg-muted-foreground" },
+  setup: { label: "Data unavailable", cls: "bg-muted-foreground" },
+  connecting: { label: "Updating", cls: "bg-muted-foreground" },
   connected: { label: "Live", cls: "bg-up pulse-dot" },
-  reconnecting: { label: "Reconnecting", cls: "bg-warn pulse-dot" },
-  stale: { label: "Stale", cls: "bg-down" },
+  reconnecting: { label: "Updating", cls: "bg-muted-foreground" },
+  stale: { label: "Last known data", cls: "bg-muted-foreground" },
 };
 
-const SETUP_LABEL = { never: "Not set up", offline: "Offline", no_url: "Misconfigured", read_error: "Status unknown", unreachable: "Unreachable", waking: "Starting" } as const;
+const SETUP_LABEL = { never: "Data unavailable", offline: "Data unavailable", no_url: "Data unavailable", read_error: "Data unavailable", unreachable: "Data unavailable", waking: "Loading" } as const;
 
 export function StatusDot({ status, lastAt, kind }: { status: FeedStatus; lastAt?: number; kind?: keyof typeof SETUP_LABEL | null }) {
   const base = STATUS[status];
-  const s = status === "setup" && kind ? { ...base, label: SETUP_LABEL[kind], cls: kind === "offline" ? "bg-down" : kind === "waking" ? "bg-warn pulse-dot" : base.cls } : base;
+  const s = status === "setup" && kind ? { ...base, label: SETUP_LABEL[kind] } : base;
   return (
     <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground" title={lastAt ? `Last update ${new Date(lastAt).toLocaleTimeString()}` : undefined}>
       <span className={cn("h-1.5 w-1.5 rounded-full", s.cls)} />

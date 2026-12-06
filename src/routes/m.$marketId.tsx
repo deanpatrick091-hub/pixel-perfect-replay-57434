@@ -1,16 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { useFeed } from "@/lib/feed/client";
 import { quoteUsd } from "@/lib/feed/types";
 import { fmtAge, fmtPrice, fmtQty, shortAddr } from "@/lib/format";
 import { SetupState } from "@/components/terminal/AppShell";
-import { CopyButton, ExplorerLink, FeedBadge, StatusDot, TokenAvatar } from "@/components/terminal/bits";
+import { CopyButton, ExplorerLink, StatusDot, TokenAvatar } from "@/components/terminal/bits";
 import { readSavedChart, type SavedChart } from "@/lib/chart/revisit";
 import { DexMarketStats } from "@/components/terminal/DexMarketStats";
 import { PriceChart } from "@/components/terminal/PriceChart";
 import { dexChartUrl, TerminalChart } from "@/components/terminal/TerminalChart";
-import { OrderTicket } from "@/components/terminal/OrderTicket";
+import { PracticeTicket } from "@/components/terminal/PracticeTicket";
+import { PracticeFillRail } from "@/components/terminal/PracticeFillRail";
+import { usePractice } from "@/lib/practice/store";
+import type { PracticeQuote } from "@/lib/practice/ledger";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/m/$marketId")({
@@ -36,6 +39,14 @@ function Terminal() {
   const [saved, setSaved] = useState<SavedChart | null>(null);
   useEffect(() => { setSaved(readSavedChart(marketId)); }, [marketId]);
   const [mobileTab, setMobileTab] = useState<"chart" | "tape" | "trade">("chart");
+  const { account: practice } = usePractice();
+  const [practiceQuote, setPracticeQuote] = useState<PracticeQuote | null>(null);
+  const [review, setReview] = useState<{ marketId: string; seq: number } | null>(null);
+  const myFills = useMemo(() => practice.fills.filter(f => f.marketId === marketId), [practice.fills, marketId]);
+  function showFills() {
+    setMobileTab("chart");
+    setReview(v => ({ marketId, seq: (v?.seq ?? 0) + 1 }));
+  }
 
   useEffect(() => {
     if (!workerUrl) return;
@@ -54,7 +65,7 @@ function Terminal() {
   // A saved chart is public data only. Never create a synthetic MarketSummary or order ticket.
   const hasDexRoute = dexChartUrl(marketId) !== null;
   if (!m && !exactSaved && !hasDexRoute) {
-    if (feed.status === "setup") return <SetupState reason={feed.setupReason} />;
+    if (feed.status === "setup") return <SetupState />;
     return (
       <div className="grid h-full place-items-center p-6 text-sm text-muted-foreground">
         {loaded === "missing" ? "This market isn't tracked by the live service (it may have been evicted or never observed)." : "Loading market…"}
@@ -74,7 +85,6 @@ function Terminal() {
             <div className="flex items-center gap-1.5">
               <h1 className="font-semibold">{m.symbol}</h1>
               <span className="text-xs text-muted-foreground">{m.name}</span>
-              <FeedBadge m={m} />
             </div>
             <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
               <span>{m.chain}</span>·<span>mint {shortAddr(m.mint)}</span><CopyButton value={m.mint} label="mint" /><ExplorerLink address={m.mint} kind="token" />
@@ -82,7 +92,7 @@ function Terminal() {
             </div>
           </div>
         </div>
-        <DexMarketStats m={m} workerUrl={feed.workerUrl} />
+        <DexMarketStats m={m} workerUrl={feed.workerUrl} onPracticeQuote={setPracticeQuote} />
         <div className="ml-auto flex items-center gap-2 text-xs">
           <label className="flex items-center gap-1 text-muted-foreground">Pool
             <select value={m.id} onChange={(e) => navigate({ to: "/m/$marketId", params: { marketId: e.target.value } })} className="rounded border border-border bg-surface px-1 py-0.5 text-foreground">
@@ -96,19 +106,12 @@ function Terminal() {
         <span>{loaded === "missing" ? "Native market details unavailable" : "Waiting for live market details"}. Paper orders are unavailable.</span>
       </div>}
 
-      {m && feed.status !== "connected" && (
-        <div role="status" className="border-b border-border bg-paper px-3 py-1.5 text-xs text-paper-foreground">
-          {feed.status === "setup" ? `Offline · ${feed.setupReason}` : feed.status === "stale" ? "Market feed is stale." : "Market feed reconnecting."}
-          {" "}Showing last received market data and available chart history. Paper orders paused until live data resumes.
-        </div>
-      )}
-
       {m?.status === "migrated" && (
-        <div className="flex items-center gap-2 border-b border-border bg-paper px-3 py-1.5 text-xs text-paper-foreground">
-          This bonding curve completed and migrated. Its history stays here; new trading happens on the destination pool.
-          {dest ? (
-            <Link to="/m/$marketId" params={{ marketId: dest.id }} className="inline-flex items-center gap-1 font-semibold underline">Open {dest.venue} pool <ArrowRight className="h-3 w-3" /></Link>
-          ) : <span>Destination pool is being verified…</span>}
+        <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
+          <span>Pre-migration history</span>
+          {dest && (
+            <Link to="/m/$marketId" params={{ marketId: dest.id }} className="inline-flex items-center gap-1 font-semibold text-foreground underline">Open current pool <ArrowRight className="h-3 w-3" /></Link>
+          )}
         </div>
       )}
 
@@ -120,13 +123,14 @@ function Terminal() {
 
       <div className={cn("grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)]", m && "lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[1fr_240px]")}>
         <div className={cn("min-h-[320px] min-w-0 border-border lg:border-r lg:border-b", mobileTab !== "chart" && "hidden lg:block")}>
-          <TerminalChart key={marketId} marketId={marketId} native={
+          <TerminalChart key={marketId} marketId={marketId} showNative={review?.marketId === marketId ? review.seq : 0}
+            fills={<PracticeFillRail key={review?.marketId === marketId ? review.seq : 0} fills={myFills} initiallyOpen={review?.marketId === marketId} />} native={
             <PriceChart saved={exactSaved} marketId={marketId} quoteCcy={m?.quoteCcy ?? "SOL"} tick={tape[0]?.receivedAt ?? 0}
-              liveTrades={m?.tradeFeed === "live"} historyEnabled={Boolean(workerUrl)} defaultTimeframe="1s" />
+              liveTrades={m?.tradeFeed === "live"} historyEnabled={Boolean(workerUrl)} defaultTimeframe="1s" paperFills={myFills} />
           } />
         </div>
         {m && <><aside className={cn("scroll-thin overflow-y-auto border-border lg:row-span-2", mobileTab !== "trade" && "hidden lg:block")}>
-          <OrderTicket m={m} reference={feed.reference} feedConnected={feed.status === "connected"} />
+          <PracticeTicket key={m.id} m={m} quote={practiceQuote?.marketId === m.id ? practiceQuote : null} showFills={showFills} />
         </aside>
         <div className={cn("flex min-h-0 flex-col border-border lg:border-r", mobileTab !== "tape" && "hidden lg:flex")}>
           <div className="flex items-center gap-2 border-b border-border px-2 py-1 text-xs">
@@ -139,7 +143,7 @@ function Terminal() {
                 <tr><th className="px-2 py-1 font-normal">Age</th><th className="font-normal">Side</th><th className="text-right font-normal">Price</th><th className="text-right font-normal">{m.symbol}</th><th className="text-right font-normal">{m.quoteCcy}</th><th className="px-2 text-right font-normal">Tx</th></tr>
               </thead>
               <tbody>
-                {tape.length === 0 && <tr><td colSpan={6} className="p-3 text-muted-foreground">{m.tradeFeed === "live" ? "Waiting for the next swap…" : "Trade tape unavailable · read-only chart history loads separately. Pool liquidity is not trade volume."}</td></tr>}
+                {tape.length === 0 && <tr><td colSpan={6} className="p-3 text-muted-foreground">{m.tradeFeed === "live" ? "Waiting for the next swap…" : "Live swaps unavailable."}</td></tr>}
                 {tape.map((t) => (
                   <tr key={t.id} className="row-in border-b border-border/40">
                     <td className="num px-2 py-1 text-muted-foreground">{fmtAge(t.receivedAt)}</td>
