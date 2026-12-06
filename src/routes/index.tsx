@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { SlidersHorizontal } from "lucide-react";
 import { useFeed } from "@/lib/feed/client";
+import { isMoving, pulseActivity, pulsePriority, usePulseIndex } from "@/lib/feed/pulse";
 import { marketUsd, type MarketSummary } from "@/lib/feed/types";
 import { SetupState } from "@/components/terminal/AppShell";
 import { MarketRow } from "@/components/terminal/MarketRow";
@@ -21,7 +22,7 @@ export const Route = createFileRoute("/")({
   component: Discover,
 });
 
-type Sort = "newest" | "mcap" | "volume" | "progress";
+type Sort = "activity" | "newest" | "mcap" | "volume" | "progress";
 interface Filters { venue: string; maxAgeMin: number; minLiq: number; minMcap: number; minVol: number }
 const DEFAULT_FILTERS: Filters = { venue: "all", maxAgeMin: 0, minLiq: 0, minMcap: 0, minVol: 0 };
 const COLS = [
@@ -43,18 +44,25 @@ function usePersisted<T>(key: string, init: T) {
 function Discover() {
   const feed = useFeed("discovery");
   const [filters, setFilters] = usePersisted<Filters>("bf.discover.filters", DEFAULT_FILTERS);
-  const [sorts, setSorts] = usePersisted<Record<string, Sort>>("bf.discover.sorts", { new: "newest", final_stretch: "progress", migrated: "newest" });
+  const [mode, setMode] = usePersisted<{ active: boolean }>("bf.discover.activity.v1", { active: true });
+  const [sorts, setSorts] = usePersisted<Record<string, Sort>>("bf.discover.sorts.v2", { new: "activity", final_stretch: "activity", migrated: "activity" });
   const [showFilters, setShowFilters] = useState(false);
   const [mobileCol, setMobileCol] = useState<string>("new");
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
+  const rows = useMemo(() => [...feed.markets.values()], [feed.version]);
+  const pulse = usePulseIndex(rows, rows.length > 0);
+  const activity = useMemo(() => new Map(rows.map(m => [m.id, pulseActivity(m, pulse.index.get(m.id), now)])),
+    [rows, pulse.index, Math.floor(now / 1000)]);
+
   const cols = useMemo(() => {
     const out: Record<string, MarketSummary[]> = { new: [], final_stretch: [], migrated: [] };
-    const all = [...feed.markets.values()];
+    const all = rows;
     const hasAmm = new Set(all.filter((m) => m.kind === "amm").map((m) => m.migratedFrom));
     for (const m of all) {
       if (m.kind === "curve" && m.status === "migrated" && hasAmm.has(m.id)) continue; // show the destination pool instead
+      if (mode.active && !isMoving(activity.get(m.id))) continue;
       const u = marketUsd(m, feed.reference);
       if (filters.venue !== "all" && m.venue !== filters.venue) continue;
       if (filters.maxAgeMin && now - m.launchedAt > filters.maxAgeMin * 60_000) continue;
@@ -64,24 +72,31 @@ function Discover() {
       (out[m.stage] ??= []).push(m);
     }
     for (const k of Object.keys(out)) {
-      const s = sorts[k] ?? "newest";
+      const s = sorts[k] ?? "activity";
       const key = (m: MarketSummary) => {
+        if (s === "activity") return pulsePriority(activity.get(m.id));
         const u = marketUsd(m, feed.reference);
         return s === "newest" ? m.launchedAt : s === "mcap" ? u.mcapUsd ?? 0 : s === "volume" ? u.volUsd("1h") ?? 0 : m.curveProgress ?? 0;
       };
-      out[k] = (out[k] ?? []).sort((a, b) => key(b) - key(a)).slice(0, 150);
+      out[k] = (out[k] ?? []).sort((a, b) => key(b) - key(a) || b.launchedAt - a.launchedAt).slice(0, 150);
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feed.version, filters, sorts, Math.floor(now / 5000)]);
+  }, [rows, feed.version, activity, mode.active, filters, sorts, Math.floor(now / 5000)]);
 
   if (feed.status === "setup" || (feed.status === "checking" && !feed.markets.size)) return <SetupState />;
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b border-border px-3 py-1.5">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
         <h1 className="text-sm font-semibold">Pulse</h1>
-        <span className="text-xs text-muted-foreground">Solana · pump.fun launches, curves &amp; migrations</span>
+        <div role="group" aria-label="Market activity filter" className="flex items-center gap-0.5 rounded bg-surface-2 p-0.5">
+          <button type="button" onClick={() => setMode({ active: true })} aria-pressed={mode.active}
+            className={cn("rounded px-2 py-1 text-xs", mode.active ? "bg-background text-foreground" : "text-muted-foreground")}>Active now</button>
+          <button type="button" onClick={() => setMode({ active: false })} aria-pressed={!mode.active}
+            className={cn("rounded px-2 py-1 text-xs", !mode.active ? "bg-background text-foreground" : "text-muted-foreground")}>All pairs</button>
+        </div>
+        <span className="hidden text-xs text-muted-foreground sm:inline">{mode.active ? "Ranked by recent buys and sells" : "Includes quiet markets"}</span>
         <button onClick={() => setShowFilters((v) => !v)} className={cn("ml-auto inline-flex items-center gap-1 rounded px-2 py-1 text-xs hover:bg-accent", showFilters && "bg-accent")} aria-expanded={showFilters}>
           <SlidersHorizontal className="h-3.5 w-3.5" /> Filters
         </button>
@@ -103,6 +118,7 @@ function Discover() {
               <span className="num text-xs text-muted-foreground">{cols[c.key]?.length ?? 0}</span>
               <select aria-label={`Sort ${c.title}`} value={sorts[c.key]} onChange={(e) => setSorts({ ...sorts, [c.key]: e.target.value as Sort })}
                 className="ml-auto rounded border border-border bg-surface px-1 py-0.5 text-[11px]">
+                <option value="activity">Activity 5m</option>
                 <option value="newest">Newest</option>
                 <option value="mcap">Market cap</option>
                 <option value="volume">Volume 1h</option>
@@ -112,10 +128,10 @@ function Discover() {
             <div className="scroll-thin min-h-0 flex-1 overflow-y-auto [overflow-anchor:auto]">
               {!cols[c.key]?.length ? (
                 <p className="p-4 text-xs text-muted-foreground">
-                  {c.key === "new" ? "Waiting for the next launch…" : c.key === "final_stretch" ? "No curve is past the Final Stretch threshold yet. Curve progress updates only for markets with live swaps." : "No verified migrations observed since the service started."}
+                  {mode.active ? pulse.checked ? "No pairs with enough recent swaps here. All pairs shows the full list." : "Checking recent swaps…" : c.key === "new" ? "Waiting for the next launch…" : c.key === "final_stretch" ? "No curve is past the Final Stretch threshold yet. Curve progress updates only for markets with live swaps." : "No verified migrations observed since the service started."}
                 </p>
               ) : (
-                cols[c.key]!.map((m) => <MarketRow key={m.id} m={m} reference={feed.reference} now={now} />)
+                cols[c.key]!.map((m) => <MarketRow key={m.id} m={m} reference={feed.reference} now={now} activity={activity.get(m.id)} />)
               )}
             </div>
           </section>
