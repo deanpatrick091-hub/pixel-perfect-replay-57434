@@ -1,4 +1,5 @@
 import { config, publicRpcOrigin } from "../config.ts";
+import { createIndexedTradeHints } from "./indexedTradeHints.ts";
 import { createLiveLogs } from "./liveLogs.ts";
 import { createHistoryService } from "./service.ts";
 import { bundledShekelArchive } from "./archive.ts";
@@ -15,10 +16,12 @@ const live = createLiveLogs({
   onReconnect: (curves) => svc.catchUp(curves),
 });
 
+const indexedSeed = process.env.ENABLE_INDEXED_CHART_SEED === "true" ? createIndexedTradeHints() : null;
 svc = createHistoryService({
   rpc, coolingDown: rpcCoolingDown, cooldownUntil: rpcCooldownUntil,
   onChange: (id) => changeListeners.forEach((f) => f(id)),
   live: config.wsEnabled ? live : undefined,
+  indexedHints: indexedSeed?.hints,
   archive: process.env.DISABLE_BUNDLED_CHART_HISTORY === "true" ? undefined : bundledShekelArchive(),
 });
 
@@ -27,6 +30,6 @@ if (config.wsEnabled) setInterval(() => live.setWanted(svc.viewedCurves()), 3_00
 export const history = svc.history;
 export const onHistoryChange = (f: ChangeFn) => { changeListeners.add(f); return () => changeListeners.delete(f); };
 export const historyStats = () => ({
-  ...svc.stats, entries: svc.stats.entries(), rpc: rpcStats,
+  ...svc.stats, entries: svc.stats.entries(), rpc: rpcStats, indexedSeed: indexedSeed?.stats ?? null,
   liveLogs: config.wsEnabled ? { enabled: true, ...live.stats, url: publicRpcOrigin(config.solanaWsUrl) } : { enabled: false },
 });

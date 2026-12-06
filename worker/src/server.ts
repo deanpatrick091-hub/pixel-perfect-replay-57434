@@ -3,6 +3,7 @@ import { gzip } from "node:zlib";
 import { WebSocketServer, WebSocket } from "ws";
 import { INTERVALS } from "../../src/lib/market/candles.ts";
 import { config } from "./config.ts";
+import { readDexMarketStats } from "./dexMarketStats.ts";
 import { solUsd, solUsdFresh } from "./solusd.ts";
 import type { Market, Store } from "./store.ts";
 import { history, onHistoryChange } from "./history/index.ts";
@@ -86,6 +87,15 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
         historyFrom: m ? Math.floor(m.launchedAt / 1000) : null,
         note: "Built only from swaps observed live by this worker since it started tracking the market. Earlier history is not shown.",
       });
+    }
+    if (p === "/api/dex-stats" && req.method === "GET") {
+      const id = u.searchParams.get("market") ?? "";
+      if (!/^solana:(?:curve|pool):[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(id)) return json(req, res, 400, { error: "invalid market id" });
+      const m = store.markets.get(id) ?? await archivedMarkets.get(id);
+      if (!m || m.id !== id) return json(req, res, 404, { error: "market not available" });
+      const value = await readDexMarketStats(m);
+      if (!res.destroyed) return json(req, res, 200, value);
+      return;
     }
     if (p === "/api/indexed-minutes" && req.method === "GET") {
       const id = u.searchParams.get("market") ?? "";
