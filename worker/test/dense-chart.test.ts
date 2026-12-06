@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHistoryService, DENSE_SLOT_MIN, TTL_MS } from "../src/history/service.ts";
 import { RpcLimited } from "../src/history/rpc.ts";
+import { PUMP_PROGRAM } from "../src/history/pumpEvents.ts";
 import { curve, eventData, market, sig, tx } from "./helpers.ts";
 
 const slot = 600, sec = 1_700_000_000;
@@ -65,4 +66,65 @@ test("quiet market does not take extra shared history requests every time chart 
   await f.run();
   assert.deepEqual(f.calls, ["getSignaturesForAddress", "getSignaturesForAddress"]);
   assert.ok(curve);
+});
+
+test("a live burst reads one exact confirmed block instead of a transaction request per hint", async () => {
+  const calls: Array<[string, unknown]> = [];
+  let paused = true;
+  const m = market();
+  const items = Array.from({length: 35}, (_, i) => ({ id: "live-" + i, price: i + 1 }));
+  const svc = createHistoryService({
+    now: () => 1_800_000_000_000, coolingDown: () => paused, later: () => {},
+    rpc: async <T,>(method: string, params: any[], priority: any): Promise<T> => {
+      calls.push([method, priority]);
+      if (method === "getSignaturesForAddress") return [] as T;
+      assert.equal(method, "getBlock", "no per-signature work even for bursty live hints");
+      assert.equal(params[0], slot);
+      return {blockTime:sec,transactions:[signed("other-market",9999),...items.map(x=>signed(x.id,x.price))]} as T;
+    },
+  });
+  svc.history(m,m.id,1);
+  for (const item of [...items].reverse()) svc.hint({curve,signature:item.id,slot,receivedAt:1_800_000_000_000});
+  paused=false;
+  svc.history(m,m.id,1);
+  await svc._inflight(m.id);
+  const result=svc.history(m,m.id,1);
+  assert.deepEqual(calls,[["getBlock",0],["getSignaturesForAddress",1]]);
+  assert.equal(result.swaps,items.length);
+  assert.deepEqual([result.candles[0].o,result.candles[0].c],[1,35]);
+  assert.equal(result.pendingTransactions,0);
+  assert.equal(result.droppedTransactions,0);
+});
+
+test("address-mention bursts without a Pump invocation leave live verification slots for real swaps", async () => {
+  const caller = "E3tVofnj13TetbHCvwVabtSP6yPhY776W96HHLFJYYcE";
+  const other = ["Program ComputeBudget111111111111111111111111111111 invoke [1]",
+    "Program ComputeBudget111111111111111111111111111111 success",
+    `Program ${caller} invoke [1]`, "Program data: BQABAQ==", `Program ${caller} success`];
+  const nested = [`Program ${caller} invoke [1]`, `Program ${PUMP_PROGRAM} invoke [2]`, `Program ${PUMP_PROGRAM} success`, `Program ${caller} success`];
+  const t = 1_800_000_000_000;
+  let paused = true;
+  const got: string[] = [];
+  const m = market();
+  const svc = createHistoryService({
+    now: () => t, coolingDown: () => paused, later: () => {},
+    rpc: async <T,>(method:string,args:any[]):Promise<T>=>{
+      if(method === "getSignaturesForAddress") return [] as T;
+      assert.equal(method,"getTransaction");
+      got.push(args[0]);
+      return signed(args[0],7) as T;
+    }
+  });
+  svc.history(m,m.id,1);
+  for(let i=0;i<700;i++) svc.hint({curve,signature:"other"+i,slot,receivedAt:t,logs:other});
+  for(const [i,logs] of [nested, undefined, [...other,"Log truncated"], [`Program ${caller} invoke [1]`]].entries())
+    svc.hint({curve,signature:"swap"+i,slot,receivedAt:t,logs});
+  assert.equal(svc.history(m,m.id,1).pendingTransactions,4);
+  paused=false;
+  svc.history(m,m.id,1);await svc._inflight(m.id);
+  const result=svc.history(m,m.id,1);
+  assert.equal(result.swaps,4);
+  assert.equal(result.droppedTransactions,0);
+  assert.equal(svc.stats.nonVenueHints,700);
+  assert.deepEqual(got,["swap3","swap2","swap1","swap0"]);
 });

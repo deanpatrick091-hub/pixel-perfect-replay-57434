@@ -1,9 +1,9 @@
 import { CandleBuilder, type Candle } from "../../../src/lib/market/candles.ts";
 import { log } from "../log.ts";
 import { RpcBusy, RpcForbidden, RpcLimited, isBackoff, type Priority } from "./rpc.ts";
-import { bondingCurvePda, extractSwaps, type VerifiedSwap } from "./pumpEvents.ts";
+import { bondingCurvePda, extractSwaps, PUMP_PROGRAM, type VerifiedSwap } from "./pumpEvents.ts";
 import { PublicKey } from "@solana/web3.js";
-import { PoolInvalid, verifyPoolAccount, extractPumpSwapSwaps, type VerifiedPool } from "./pumpSwapEvents.ts";
+import { PoolInvalid, verifyPoolAccount, extractPumpSwapSwaps, PUMPSWAP_PROGRAM, type VerifiedPool } from "./pumpSwapEvents.ts";
 import { marketId, type Market } from "../store.ts";
 import { extractPumpSwapLogSwaps } from "./logEvents.ts";
 import { mergeForChart, validateArchive, type ArchiveSource, type ValidatedArchive } from "./archive.ts";
@@ -44,6 +44,33 @@ export const DENSE_SLOT_MIN = 6;
 const DENSE_SLOT_COOLDOWN_MS = 12_000;
 const DENSE_SLOT_MAX_MATCHES = 64;
 const ARCHIVE_RETRY_MS = 60_000;
+
+/** An address mention is not a program invocation. Skip only complete runtime traces
+ * known not to invoke the target venue, including via CPI. Unknown traces still use RPC.
+ */
+function completeTraceWithout(logs: string[] | undefined, program: string): boolean {
+  if (!logs?.length) return false;
+  const stack: string[] = [];
+  let roots = 0;
+  for (const line of logs) {
+    if (typeof line !== "string" || line.startsWith("Log truncated")) return false;
+    const invoke = /^Program ([1-9A-HJ-NP-Za-km-z]+) invoke \[(\d+)\]$/.exec(line);
+    if (invoke) {
+      if (invoke[1] === program || Number(invoke[2]) !== stack.length + 1) return false;
+      if (!stack.length) roots++;
+      stack.push(invoke[1]!);
+      continue;
+    }
+    const end = /^Program ([1-9A-HJ-NP-Za-km-z]+) (?:success|failed: .*)$/.exec(line);
+    if (end) {
+      if (stack.pop() !== end[1]) return false;
+      continue;
+    }
+    // Only documented non-frame log formats may coexist with a negative proof.
+    if (!stack.length || !/^(?:Program (?:log: |data: |return: |[1-9A-HJ-NP-Za-km-z]+ consumed )|Log truncated)/.test(line)) return false;
+  }
+  return roots > 0 && stack.length === 0;
+}
 
 export type HistoryState = "ok" | "partial" | "empty" | "loading" | "rate_limited" | "unavailable" | "unsupported" | "unknown_market";
 export type Coverage = "in_progress" | "complete" | "incomplete";
@@ -138,7 +165,7 @@ export function createHistoryService(deps: HistoryDeps) {
   const instance = `${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const byCurve = new Map<string, Entry>();
   let denseSlotLastAt = -Infinity;
-  const stats = { refreshes: 0, failures: 0, swapsDecoded: 0, denseSlotReads: 0, denseSlotVerified: 0, liveHints: 0, liveSwaps: 0, entries: () => cache.size };
+  const stats = { refreshes: 0, failures: 0, swapsDecoded: 0, denseSlotReads: 0, denseSlotVerified: 0, liveHints: 0, nonVenueHints: 0, liveSwaps: 0, entries: () => cache.size };
 
   function entry(m: Market): Entry {
     let e = cache.get(m.id);
@@ -376,12 +403,14 @@ export function createHistoryService(deps: HistoryDeps) {
     }
   }
 
-  async function decodeDenseSlot(e: Entry) {
-    if (liveReady(e) || now() - denseSlotLastAt < DENSE_SLOT_COOLDOWN_MS) return;
+  async function decodeDenseSlot(e: Entry, lane: "live" | "catchup") {
+    // On a busy launch, incoming hints can prevent the historical batch path ever running.
+    // Batch a confirmed slot only when enough *live* hints share it, using the same global RPC cap.
+    if (now() - denseSlotLastAt < DENSE_SLOT_COOLDOWN_MS || (lane === "catchup" && liveReady(e))) return;
     const eligible = new Map<number, SigMeta[]>();
     const at = now();
     for (const s of e.open) {
-      if (s.busy || s.prio === 0 || s.nextTryAt > at || !Number.isSafeInteger(s.slot) || s.slot <= 0 || e.denseSlotsTried.has(s.slot)) continue;
+      if (s.busy || (lane === "live" ? s.prio !== 0 : s.prio === 0) || s.nextTryAt > at || !Number.isSafeInteger(s.slot) || s.slot <= 0 || e.denseSlotsTried.has(s.slot)) continue;
       const list = eligible.get(s.slot) ?? [];
       if (list.length < DENSE_SLOT_MAX_MATCHES) list.push(s);
       eligible.set(s.slot, list);
@@ -397,7 +426,7 @@ export function createHistoryService(deps: HistoryDeps) {
     for (const s of known) s.busy = true;
     stats.denseSlotReads++;
     try {
-      const block = await deps.rpc<any>("getBlock", [slot, { encoding: "json", commitment: "confirmed", transactionDetails: "full", maxSupportedTransactionVersion: 1, rewards: false }], 2);
+      const block = await deps.rpc<any>("getBlock", [slot, { encoding: "json", commitment: "confirmed", transactionDetails: "full", maxSupportedTransactionVersion: 1, rewards: false }], lane === "live" ? 0 : 2);
       e.lastRpcAt = now();
       if (!Number.isSafeInteger(block?.blockTime) || !Array.isArray(block?.transactions)) return;
       const candidates = new Map(known.map((s) => [s.signature, s]));
@@ -409,7 +438,7 @@ export function createHistoryService(deps: HistoryDeps) {
           // The cold market may have already seeded its first verified swap. Reconcile that known
           // transaction's position as well, so a dense slot doesn't revert to listing-rank order.
           const existing = e.sigs.get(signature);
-          if (existing?.done && existing.slot === slot) {
+          if (existing?.slot === slot) {
             learnIndex(e, { signature, slot, transactionIndex: txIndex, err: tx.meta.err, blockTime: block.blockTime });
           }
           continue;
@@ -446,13 +475,16 @@ export function createHistoryService(deps: HistoryDeps) {
         if (!result?.value) throw new Error("PumpSwap pool account not returned by RPC; retrying verification");
         e.pool = verifyPoolAccount(e.curve, e.mint, result.value);
       }
+      // A quiet market still starts with individual live hints. A burst of eligible live work
+      // gets a shared-budget batch before more per-signature RPC reads drain the queue.
+      await decodeDenseSlot(e, "live");
       await decodeTransactions(e, 0, 10);                 // live hints first
       if (scanDue(e)) await scanSignatures(e);            // newest signatures (gap-safe catch-up)
       // A first visible exact Swap candle must not sit behind an older-priority full-block request.
       // A capped first slice is only for cold PumpSwap markets, uses the same transaction validator,
       // and promptly gives way to the normal recent/backfill scheduler.
       if (e.kind === "amm" && e.verified === 0) await decodeTransactions(e, 1, 2, true);
-      await decodeDenseSlot(e);
+      await decodeDenseSlot(e, "catchup");
       await decodeTransactions(e, 1, TX_PER_REFRESH);     // live > recent (newest first: first visible candles)
       await decodeTransactions(e, 2, BACKFILL_TX_PER_REFRESH); // then a bounded slice of older backfill
       if (backfillDue(e)) await backfillPage(e);          // progressively list older signatures
@@ -510,6 +542,7 @@ export function createHistoryService(deps: HistoryDeps) {
   function hint(h: { curve: string; signature: string; slot: number; receivedAt: number; logs?: string[] }) {
     const e = byCurve.get(h.curve);
     if (!e || !viewed(e) || e.poolError || (e.kind === "amm" && !e.pool)) return;
+    if (completeTraceWithout(h.logs, e.kind === "curve" ? PUMP_PROGRAM : PUMPSWAP_PROGRAM)) { stats.nonVenueHints++; return; }
     stats.liveHints++; e.live.hints++; e.live.lastHintAt = h.receivedAt;
     const known = e.sigs.get(h.signature);
     if ((!known || known.exhausted) && e.open.size >= MAX_PENDING && !evictPending(e)) return;
