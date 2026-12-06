@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
 import { fmtAge, fmtCompact, fmtPrice } from "@/lib/format";
+import type { PulseActivity } from "@/lib/feed/pulse";
 import { marketUsd, type MarketSummary, type Reference } from "@/lib/feed/types";
 import { CopyButton, FeedBadge, TokenAvatar } from "./bits";
 
@@ -21,10 +22,11 @@ function useFlash(v: number | null) {
   return cls;
 }
 
-export const MarketRow = memo(function MarketRow({ m, reference, now }: { m: MarketSummary; reference: Reference | null; now: number }) {
+export const MarketRow = memo(function MarketRow({ m, reference, now, activity }: { m: MarketSummary; reference: Reference | null; now: number; activity?: PulseActivity | undefined }) {
   const u = marketUsd(m, reference);
-  const flash = useFlash(m.priceQuote);
-  const s = m.stats?.["5m"];
+  const price = activity?.priceUsd ?? u.priceUsd;
+  const flash = useFlash(price);
+  const s = activity;
   return (
     <Link
       to="/m/$marketId"
@@ -34,8 +36,8 @@ export const MarketRow = memo(function MarketRow({ m, reference, now }: { m: Mar
       <TokenAvatar m={m} size={36} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <span className="truncate font-semibold">{m.symbol ?? "—"}</span>
-          <span className="truncate text-xs text-muted-foreground">{m.name}</span>
+          <span className="truncate font-semibold">{m.symbol ?? activity?.symbol ?? "—"}</span>
+          <span className="truncate text-xs text-muted-foreground">{m.name ?? activity?.name}</span>
           <CopyButton value={m.mint} label="mint address" />
           <span className="ml-auto num text-xs text-muted-foreground">{fmtAge(m.launchedAt, now)}</span>
         </div>
@@ -44,8 +46,8 @@ export const MarketRow = memo(function MarketRow({ m, reference, now }: { m: Mar
           <span>MC <b className="num font-medium text-foreground">{fmtCompact(u.mcapUsd)}</b></span>
           <span>V <b className="num font-medium text-foreground">{fmtCompact(u.volUsd("5m"))}</b></span>
           <span>L <b className="num font-medium text-foreground">{fmtCompact(u.liquidityUsd)}</b></span>
-          <span className="num"><span className="text-up">{s?.buys ?? 0}</span>/<span className="text-down">{s?.sells ?? 0}</span></span>
-          <span className="num">{fmtPrice(u.priceUsd)}</span>
+          <span className="num" title="Buys / sells in the last 5 minutes"><span className="text-up">{s?.buys ?? "—"}</span>/<span className="text-down">{s?.sells ?? "—"}</span><span className="ml-1">5m</span></span>
+          <span className="num">{fmtPrice(price)}</span>
           <FeedBadge m={m} />
         </div>
         {m.curveProgress != null && m.status === "active" && (

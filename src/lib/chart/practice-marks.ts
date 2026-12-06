@@ -2,6 +2,8 @@ import type { Candle } from "@/lib/feed/types";
 import type { PracticeFill } from "@/lib/practice/ledger";
 
 type Mark = { slot: number; price: number; side: "buy" | "sell" };
+/** The transparent rounded-B silhouette of public/favicon.ico, in a 20px box. */
+export const BONDFIRE_STICKER_PATH = "M0 20V6C0 2.69 2.69 0 6 0s6 2.69 6 6v2h2c3.31 0 6 2.69 6 6s-2.69 6-6 6Z";
 /** Show only matching market/timeframe candles. Missing slots are never filled or moved to another candle. */
 export function practiceMarks(fills: PracticeFill[], candles: Candle[], marketId: string, seconds: number): Mark[] {
   if (!(seconds > 0)) return [];
@@ -22,21 +24,23 @@ export function createPracticePrimitive(up: string, down: string) {
       if (!chart || !series || !rows.length) return;
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize }: any) => {
         ctx.save();
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.font = "bold 10px system-ui, sans-serif";
-        for (const r of rows) {
+        const logo = new Path2D(BONDFIRE_STICKER_PATH);
+        // The newest fill stays visible when a pair of fills shares the same price and slot.
+        for (let i = rows.length - 1; i >= 0; i--) {
+          const r = rows[i]!;
           const x = chart.timeScale().timeToCoordinate(r.slot), y = series.priceToCoordinate(r.price);
           if (x == null || y == null || x < 0 || y < 0 || x > mediaSize.width || y > mediaSize.height) continue;
-          ctx.beginPath();
-          ctx.arc(x, y, 6.5, 0, 2 * Math.PI);
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.scale(0.8, 0.8);
+          ctx.translate(-10, -10);
+          ctx.lineJoin = "round";
+          ctx.strokeStyle = "#101316";
+          ctx.lineWidth = 2.5;
+          ctx.stroke(logo);
           ctx.fillStyle = r.side === "buy" ? up : down;
-          ctx.fill();
-          ctx.strokeStyle = "rgba(0,0,0,0.8)";
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          ctx.fillStyle = "#101316";
-          ctx.fillText(r.side === "buy" ? "B" : "S", x, y);
+          ctx.fill(logo);
+          ctx.restore();
         }
         ctx.restore();
       });
