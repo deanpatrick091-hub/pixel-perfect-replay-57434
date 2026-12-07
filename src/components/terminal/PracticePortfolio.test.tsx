@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PracticeAccount } from "@/lib/practice/ledger";
 import { PracticePortfolio } from "./PracticePortfolio";
 
+vi.mock("@/lib/practice/reserve-marks", () => ({ useReserveMarks: (_: unknown, marks: unknown) => marks }));
 const feed = vi.hoisted(() => ({ workerUrl: null as string | null }));
 vi.mock("@/lib/feed/client", () => ({ useFeed: () => feed }));
 const state = vi.hoisted(() => ({ ready: true, failure: false, account: null as PracticeAccount | null }));

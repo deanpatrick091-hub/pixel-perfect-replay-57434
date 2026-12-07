@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { applyPracticeOrder, newPractice, type PracticeAccount, type PracticeOrder, type PracticeQuote } from "@/lib/practice/ledger";
 import { testMarket } from "@/test/market-fixture";
 
+vi.mock("@/lib/practice/reserve-marks", () => ({ useReserveMarks: (_: unknown, marks: unknown) => marks }));
 const mock = vi.hoisted(() => ({ use: vi.fn(), place: vi.fn() }));
 vi.mock("@/lib/practice/store", () => ({ usePractice: mock.use, placePractice: mock.place }));
 import { PracticeTicket } from "./PracticeTicket";

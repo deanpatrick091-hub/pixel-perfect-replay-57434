@@ -4,6 +4,7 @@ import { fmtPrice, fmtQty, fmtUsd } from "@/lib/format";
 import { useFeed } from "@/lib/feed/client";
 import { practiceTotals, quoteIsFresh } from "@/lib/practice/ledger";
 import { usePracticeMarks } from "@/lib/practice/marks";
+import { useReserveMarks } from "@/lib/practice/reserve-marks";
 import { usePractice } from "@/lib/practice/store";
 import { PaperBadge } from "./bits";
 
@@ -27,7 +28,9 @@ export function PracticePortfolio() {
   const { account, ready, failure } = usePractice();
   const feed = useFeed();
   const positions = Object.values(account.positions);
-  const marks = usePracticeMarks(ready && !failure ? positions : [], feed.workerUrl);
+  const openPositions = ready && !failure ? positions : [];
+  const indexed = usePracticeMarks(openPositions, feed.workerUrl);
+  const marks = useReserveMarks(openPositions, indexed);
   const now = Date.now();
   const totals = practiceTotals(account, marks, now);
   const stats = [
