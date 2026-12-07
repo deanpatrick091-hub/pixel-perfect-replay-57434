@@ -5,6 +5,7 @@ import { fmtPrice, fmtQty, fmtUsd } from "@/lib/format";
 import { applyPracticeOrder, practiceTotals, previewPractice, quoteIsFresh, type PracticeFill, type PracticeOrder, type PracticeQuote } from "@/lib/practice/ledger";
 import { placePractice, usePractice } from "@/lib/practice/store";
 import { mergePracticeMark, usePracticeMarks } from "@/lib/practice/marks";
+import { useReserveMarks } from "@/lib/practice/reserve-marks";
 import { cn } from "@/lib/utils";
 
 export function PracticeTicket({ m, quote, showFills }: {
@@ -26,10 +27,12 @@ export function PracticeTicket({ m, quote, showFills }: {
   }, []);
   const position = account.positions[m.mint];
   const held = position?.qty ?? 0;
-  const valuation = usePracticeMarks(ready && !failure ? Object.values(account.positions) : [], null, m.mint);
+  const openPositions = ready && !failure ? Object.values(account.positions) : [];
+  const valuation = usePracticeMarks(openPositions, null, m.mint);
   const selectedMark = mergePracticeMark(valuation[m.mint], quote, now);
   const marks = selectedMark ? { ...valuation, [m.mint]: selectedMark } : valuation;
-  const total = practiceTotals(account, marks, now);
+  const currentMarks = useReserveMarks(openPositions, marks, m.mint);
+  const total = practiceTotals(account, currentMarks, now);
   const eligible = m.status === "active" && quoteIsFresh(quote, now) && quote.marketId === m.id && quote.mint === m.mint;
   const input = { marketId: m.id, mint: m.mint, side, amount: all ? held : Number(amount), all };
   let preview: ReturnType<typeof previewPractice> | null = null;
