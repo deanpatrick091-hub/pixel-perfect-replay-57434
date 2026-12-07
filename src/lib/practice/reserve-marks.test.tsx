@@ -1,0 +1,59 @@
+import { webcrypto } from "node:crypto";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { preferReserveMarks, readReserveSol, reserveTarget, useReserveMarks, verifyReserveTarget } from "./reserve-marks";
+import type { PracticeQuote } from "./ledger";
+
+const vaultFixture = [{"owner":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","data":["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJSA4GP9rAwAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARIAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMac7q1agU9tRlNp8/Cj0g79YG/z+48SArScLtqn2+0/EwCcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAxpzurVqBT21GU2nz8KPSDv1gb/P7jxICtJwu2qfb7T8IAAAARG9vbUNvaW4EAAAARE9PTUAAAABodHRwczovL21ldGEudXhlbnRvLmlvL2RhdGEvYmNmZjc4OTctNzMwMS00NmRjLWEwOTUtMTg1MmNkZjBjYzJjAAAAAA==","base64"],"executable":false},{"owner":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","data":["xpzurVqBT21GU2nz8KPSDv1gb/P7jxICtJwu2qfb7T/P5KBlLSZBanG8Hk0o8NMs7ZnvioCMr4GvOdsCbpwDbHgratHm7QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgcAAAA=","base64"],"executable":false},{"owner":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA","data":["BpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAHP5KBlLSZBanG8Hk0o8NMs7ZnvioCMr4GvOdsCbpwDbJwVY5kMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEAAAA4thYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","base64"],"executable":false}];
+const poolFixture = {"owner":"pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA","data":["8ZptBBGxbbz/AABgsJ/J/68R5PI8kcpibdytXsjYEa4AdBshPGdVzh7298ac7q1agU9tRlNp8/Cj0g79YG/z+48SArScLtqn2+0/BpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAGPrMXVH4rMfVqURtCNdPOgKU8vRLgWvitV8IaWMBTMurPYBhegh5EE46uoeS3s1IXt7aG4hSs6gBqTFj8CD8ZFH31aV9fHO68Z10jWwW23PmQrzJ7qcT5CrATigsr4yoi2mmtZ0AMAAJgtSgyTpYsTa27Skem0TQ5ZwPhKBKKqfiJU0wJuUEWwAADV95AUBAAAAAAAAAAAAAAAAAAAAAAAAAAAAea0KAIAAAAAypVkAQAAAAAAAAAAAAAAAAAAAAAAAA==","base64"],"executable":false};
+const mint = "ENJWvWhje5rgKTpuQQZQq1zQG8QKVmr7mWbZSH6npump";
+const marketId = "solana:pool:EzXbLBvjVd94zeM9GzG1J9MD4JhbciMirhqwjFBsWGJF";
+const pos = {marketId,mint,symbol:"DOOM",qty:100,costUsd:100,lastFillUsd:.01};
+const target = reserveTarget(pos)!;
+const spot = (at=Date.now()):PracticeQuote=>({marketId,mint,symbol:"DOOM",usd:.01,sol:.0002,at});
+function balance(a:typeof vaultFixture[number],amount:bigint){
+ const b=Uint8Array.from(atob(a.data[0]!),c=>c.charCodeAt(0));
+ new DataView(b.buffer).setBigUint64(64,amount,true);
+ return {...a,data:[btoa(String.fromCharCode(...b)),"base64"]};
+}
+afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();});
+
+describe("fast valuation from confirmed reserves",()=>{
+ it("verifies the exact pool PDA, token mint, quote and both vaults",async()=>{
+   vi.stubGlobal("crypto",webcrypto);
+   const v = await verifyReserveTarget(target,poolFixture,vaultFixture[0]);
+   expect(v?.accounts).toEqual(["D732mQUJ9ycjf8gpyd2SRY6gn3HJcGeLBzvf3FeKxJM2","37vW5cxfb6xP29FzppPRj4eQQr395HzJNtfLC225ob9Z"]);
+   expect(await verifyReserveTarget({...target,address:mint},poolFixture,vaultFixture[0])).toBeNull();
+   expect(await verifyReserveTarget({...target,mint:target.address},poolFixture,vaultFixture[0])).toBeNull();
+   expect(readReserveSol({...v!,decimals:6},vaultFixture.slice(1))).toBeGreaterThan(0);
+   expect(readReserveSol({...v!,decimals:6},[vaultFixture[2],vaultFixture[1]])).toBeNull();
+ });
+ it("falls back to the indexed mark when stale or for a different exact market",()=>{
+   const old=spot(9000), faster={...old,usd:.02};
+   expect(preferReserveMarks({[mint]:old},{[mint]:faster},10000)[mint]).toBe(faster);
+   expect(preferReserveMarks({[mint]:old},{[mint]:faster},15100)[mint]).toBe(old);
+   expect(preferReserveMarks({[mint]:old},{[mint]:{...faster,marketId:"another"}},10000)[mint]).toBe(old);
+ });
+ it("revalues the open position on consecutive 1.5-second snapshots",async()=>{
+   vi.useFakeTimers({toFake:["Date","setInterval","clearInterval","setTimeout","clearTimeout"]});
+   vi.stubGlobal("crypto",webcrypto);
+   let calls=0, amount=1_000_000_000n;
+   const f=vi.fn(async(_url:string,request:RequestInit)=>{
+     const size=(JSON.parse(String(request.body)).params[0] as string[]).length;
+     calls++;
+     const values=size===2&&calls===1?[poolFixture,vaultFixture[0]]:[balance(vaultFixture[1]!,100_000_000n),balance(vaultFixture[2]!,amount)];
+     return new Response(JSON.stringify({result:{context:{slot:100+calls},value:values}}));
+   });
+   vi.stubGlobal("fetch",f);
+   const index={[mint]:spot()};
+   const hook=renderHook(()=>useReserveMarks([pos],index));
+   // WebCrypto runs on the real event loop. Flush verification before firing the next interval.
+   await act(async()=>{await new Promise<void>(resolve=>setImmediate(resolve));await new Promise<void>(resolve=>setImmediate(resolve));});
+   await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+   expect(hook.result.current[mint]?.usd).toBeCloseTo(.5);
+   amount=2_000_000_000n;
+   await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
+   expect(hook.result.current[mint]?.usd).toBeCloseTo(1);
+   expect(f).toHaveBeenCalledTimes(3);
+ });
+});
