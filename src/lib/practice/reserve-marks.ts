@@ -15,10 +15,10 @@ export const RESERVE_REFRESH_MS = 1_500;
 const RESERVE_FRESH_MS = 6_000;
 let cooldown = 0;
 type Id = Pick<PracticePosition,"marketId"|"mint"|"symbol">;
-type Account = {owner?:string;executable?:boolean;data?:unknown};
+export type ReserveAccount = {owner?:string;executable?:boolean;data?:unknown};
 type Target = Id & {address:string;kind:"curve"|"pool"};
 type Verified = Target & { accounts:string[]; decimals?:number };
-type Snapshot = {slot:number;values:(Account|null)[]};
+type Snapshot = {slot:number;values:(ReserveAccount|null)[]};
 type Marks = Record<string, PracticeQuote>;
 
 function keyBytes(s: string) {
@@ -36,7 +36,7 @@ function toKey(bytes: Uint8Array) {
   while(n){out=ALPHABET[Number(n%58n)]+out;n/=58n;}
   return "1".repeat(z)+out;
 }
-function bytes(a: Account|null|undefined) {
+function bytes(a: ReserveAccount|null|undefined) {
   if(!a || a.executable || !Array.isArray(a.data) || typeof a.data[0]!=="string" || a.data[1]!=="base64") return null;
   try { return Uint8Array.from(atob(a.data[0]),c=>c.charCodeAt(0)); } catch { return null; }
 }
@@ -67,7 +67,7 @@ export function reserveTarget(p: Id):Target|null{
   return m&&keyBytes(m[2]!)&&keyBytes(p.mint)?{...p,address:m[2]!,kind:m[1] as Target["kind"]}:null;
 }
 
-export async function verifyReserveTarget(p:Target, account:Account|null|undefined, mintAccount?:Account|null):Promise<Verified|null>{
+export async function verifyReserveTarget(p:Target, account:ReserveAccount|null|undefined, mintAccount?:ReserveAccount|null):Promise<Verified|null>{
   const b=bytes(account);
   if(!b)return null;
   if(p.kind==="pool"){
@@ -83,7 +83,23 @@ export async function verifyReserveTarget(p:Target, account:Account|null|undefin
   return {...p,accounts:[p.address],decimals:6};
 }
 
-export function readReserveSol(p:Verified, accounts:(Account|null|undefined)[]):number|null{
+/** Finalized account proof for a valuation-only handoff. Discovery IDs are not proof. */
+export async function verifyReserveMigration(origin: Id, destination: string,
+    curveAccount: ReserveAccount|null|undefined, poolAccount: ReserveAccount|null|undefined) {
+  const curve = reserveTarget(origin), pool = reserveTarget({...origin, marketId: destination});
+  const c = bytes(curveAccount), p = bytes(poolAccount), mint = keyBytes(origin.mint);
+  if (curve?.kind !== "curve" || pool?.kind !== "pool" || !mint || !c || !p ||
+      curveAccount?.owner !== PUMP || c.length < 49 || !tag(c,CURVE_TAG) || c[48] !== 1 ||
+      (c.length > 83 && c.length < 115) ||
+      (c.length >= 115 && !["11111111111111111111111111111111", SOL].includes(part(c,83))) ||
+      p.length < 211 || p[9] !== 0 || p[10] !== 0) return false;
+  if (!await verifyReserveTarget(pool,poolAccount)) return false;
+  const encoder = new TextEncoder();
+  return await matchesPda(curve.address,PUMP,encoder.encode("bonding-curve"),[mint]) &&
+    await matchesPda(part(p,11),PUMP,encoder.encode("pool-authority"),[mint]);
+}
+
+export function readReserveSol(p:Verified, accounts:(ReserveAccount|null|undefined)[]):number|null{
   const a=accounts[0], b=bytes(a);
   if(!b)return null;
   let sol:number;
@@ -104,10 +120,10 @@ export function readReserveSol(p:Verified, accounts:(Account|null|undefined)[]):
   return Number.isFinite(sol)&&sol>0?sol:null;
 }
 
-async function readAccounts(addresses:string[],signal:AbortSignal):Promise<Snapshot|null>{
-  if(!addresses.length)return null;
+export async function readAccounts(addresses:string[],signal:AbortSignal,commitment:"confirmed"|"finalized"="confirmed"):Promise<Snapshot|null>{
+  if(!addresses.length || Date.now()<cooldown)return null;
   const r=await fetch(RPC,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
-    jsonrpc:"2.0",id:1,method:"getMultipleAccounts",params:[addresses,{encoding:"base64",commitment:"confirmed"}]
+    jsonrpc:"2.0",id:1,method:"getMultipleAccounts",params:[addresses,{encoding:"base64",commitment}]
   }),credentials:"omit",cache:"no-store",redirect:"error",signal});
   if(r.status===429||r.status===503||r.status===403){cooldown=Date.now()+60_000;return null;}
   if(!r.ok)return null;
