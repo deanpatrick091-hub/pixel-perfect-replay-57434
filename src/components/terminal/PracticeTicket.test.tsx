@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { applyPracticeOrder, newPractice, type PracticeAccount, type PracticeOrder, type PracticeQuote } from "@/lib/practice/ledger";
 import { testMarket } from "@/test/market-fixture";
@@ -67,5 +67,20 @@ it("refreshes open P&L separately from the fill quote", async () => {
   expect(screen.getByText("$98.00")).toBeInTheDocument();
   expect(screen.getByText("$2.0000")).toBeInTheDocument();
   expect(screen.getByText("$9,900.00")).toBeInTheDocument();
+  expect(mock.place).not.toHaveBeenCalled();
+});
+
+it("labels the mobile preset row and changes only the input until explicitly submitted", () => {
+  mock.use.mockReturnValue({account:newPractice(), ready:true, failure:false});
+  render(<PracticeTicket m={m} quote={quote()} />);
+  const buy = screen.getByRole("group", {name:"Quick buy amounts"});
+  expect(within(buy).getAllByRole("button")).toHaveLength(4);
+  fireEvent.click(within(buy).getByRole("button", {name:"$50"}));
+  expect(screen.getByLabelText("Amount (virtual USD)")).toHaveValue("50");
+  fireEvent.click(screen.getByRole("button", {name:"sell"}));
+  const sell = screen.getByRole("group", {name:"Quick sell percentages"});
+  const sellButtons = within(sell).getAllByRole("button");
+  expect(sellButtons).toHaveLength(4);
+  sellButtons.forEach(button => expect(button).toBeDisabled());
   expect(mock.place).not.toHaveBeenCalled();
 });
