@@ -91,7 +91,8 @@ interface Entry {
   seedAt: number; seedLoading: boolean; seedSlots: Map<number, RankedSwap[]>;
   sigs: Map<string, SigMeta>; open: Set<SigMeta>; swaps: Map<string, RankedSwap>;
   newestSig: string | null;
-  scan: { until: string | null; before: string | null; rows: SigRow[] } | null;
+  scan: { until: string | null; before: string | null; rows: SigRow[]; reconnectRevision: number } | null;
+  reconnectRevision:number; scannedReconnectRevision:number;
   back: { state: BackfillState; before: string | null; listed: number; floorTs: number | null; oldestTs: number | null };
   highRank: number; lowRank: number; scanned: number; nonSwapTx: number; failedTx: number; rejectedEvents: number;
   missingTx: number; transportFailedTx: number; droppedTx: number; scanGaps: number; trimmedSwaps: number; trimmedBeforeTs: number | null;
@@ -112,6 +113,7 @@ export interface HistoryDeps {
   /** Schedules follow-up work for viewed markets (tests pass a no-op). */
   later?: (fn: () => void, ms: number) => void;
   onChange?: (marketId: string) => void;
+  onPoolReady?: () => void;
   live?: LiveView;
   /** Optional read-only archive of recovered finalized swaps (chart only; off unless configured). */
   archive?: ArchiveSource;
@@ -180,7 +182,7 @@ export function createHistoryService(deps: HistoryDeps) {
       e = undefined;
     }
     if (!e) {
-      e = { marketId: m.id, curve: m.address, mint: m.mint, kind: m.kind, pool: null, poolError: null, archive: null, seedAt: -Infinity, seedLoading: false, seedSlots: new Map(), denseSlotsTried: new Set(), sigs: new Map(), open: new Set(), swaps: new Map(), newestSig: null, scan: null,
+      e = { marketId: m.id, curve: m.address, mint: m.mint, kind: m.kind, pool: null, poolError: null, archive: null, seedAt: -Infinity, seedLoading: false, seedSlots: new Map(), denseSlotsTried: new Set(), sigs: new Map(), open: new Set(), swaps: new Map(), newestSig: null, scan: null, reconnectRevision:0, scannedReconnectRevision:0,
         back: { state: "waiting", before: null, listed: 0, floorTs: null, oldestTs: null },
         highRank: 0, lowRank: 0, scanned: 0, nonSwapTx: 0, failedTx: 0, rejectedEvents: 0, missingTx: 0, transportFailedTx: 0, droppedTx: 0, scanGaps: 0,
         trimmedSwaps: 0, trimmedBeforeTs: null, lastRpcAt: null, lastDataAt: null, scanDoneAt: null, completedAt: null, attemptedAt: 0,
@@ -223,6 +225,7 @@ export function createHistoryService(deps: HistoryDeps) {
       addSig(e, r, rank, 1);
     }
     const first = !e.scanDoneAt;
+    e.scannedReconnectRevision=e.scan?.reconnectRevision??e.scannedReconnectRevision;
     if (rows.length) e.newestSig = rows[0].signature;
     e.scan = null;
     e.scanDoneAt = now();
@@ -244,7 +247,7 @@ export function createHistoryService(deps: HistoryDeps) {
   }
 
   async function scanSignatures(e: Entry) {
-    if (!e.scan) e.scan = { until: e.newestSig, before: null, rows: [] };
+    if (!e.scan) e.scan = { until: e.newestSig, before: null, rows: [], reconnectRevision:e.reconnectRevision };
     const scan = e.scan;
     for (let page = 0; page < SIG_PAGES_PER_REFRESH; page++) {
       if (page > 0 && liveReady(e)) return; // a live hint arrived: decode it now; the scan cursor is kept
@@ -431,7 +434,7 @@ export function createHistoryService(deps: HistoryDeps) {
     for (const s of known) s.busy = true;
     stats.denseSlotReads++;
     try {
-      const block = await deps.rpc<any>("getBlock", [slot, { encoding: "json", commitment: "confirmed", transactionDetails: "full", maxSupportedTransactionVersion: 1, rewards: false }], lane === "live" ? 0 : 2);
+      const block = await deps.rpc<any>("getBlock", [slot, { encoding: "json", commitment: "confirmed", transactionDetails: "full", maxSupportedTransactionVersion: 1, rewards: false }], lane === "live" ? 0 : e.verified===0 && known.some(s=>s.prio===1) ? 1 : 2);
       e.lastRpcAt = now();
       if (!Number.isSafeInteger(block?.blockTime) || !Array.isArray(block?.transactions)) return;
       const candidates = new Map(known.map((s) => [s.signature, s]));
@@ -466,7 +469,8 @@ export function createHistoryService(deps: HistoryDeps) {
 
   const historyFullyScanned = (e: Entry) => e.back.state === "done_start" && gapCount(e) === 0 && e.rejectedEvents === 0 && !e.archive?.data?.ranges.length && !e.seedSlots.size;
   const gapCount = (e: Entry) => e.missingTx + e.transportFailedTx + e.droppedTx + e.scanGaps + e.trimmedSwaps;
-  const scanDue = (e: Entry) => !!e.scan || !e.scanDoneAt || now() - e.scanDoneAt >= TTL_MS;
+  const reconnectPending = (e: Entry) => e.reconnectRevision!==e.scannedReconnectRevision;
+  const scanDue = (e: Entry) => !!e.scan || reconnectPending(e) || !e.scanDoneAt || now() - e.scanDoneAt >= TTL_MS;
   const viewed = (e: Entry) => now() - e.lastUsed < VIEW_MS;
 
   async function refreshOnce(e: Entry) {
@@ -479,6 +483,8 @@ export function createHistoryService(deps: HistoryDeps) {
         // A temporarily missing account is retryable, not proof of an unsupported venue.
         if (!result?.value) throw new Error("PumpSwap pool account not returned by RPC; retrying verification");
         e.pool = verifyPoolAccount(e.curve, e.mint, result.value);
+        // Reconcile the existing bounded websocket as soon as this pool is proven.
+        if(viewed(e)) deps.onPoolReady?.();
       }
       // A quiet market still starts with individual live hints. A burst of eligible live work
       // gets a shared-budget batch before more per-signature RPC reads drain the queue.
@@ -494,7 +500,7 @@ export function createHistoryService(deps: HistoryDeps) {
       await decodeTransactions(e, 2, BACKFILL_TX_PER_REFRESH); // then a bounded slice of older backfill
       if (backfillDue(e)) await backfillPage(e);          // progressively list older signatures
       e.failure = null;
-      if (!e.scan && e.open.size === 0 && historyFullyScanned(e)) e.completedAt = now();
+      if (!e.scan && !reconnectPending(e) && e.open.size === 0 && historyFullyScanned(e)) e.completedAt = now();
     } catch (err) {
       stats.failures++;
       if (err instanceof PoolInvalid) e.poolError = err.message;
@@ -508,7 +514,7 @@ export function createHistoryService(deps: HistoryDeps) {
   }
 
   function moreWork(e: Entry) {
-    return !!e.scan || backfillDue(e) || [...e.open].some((s) => !s.busy);
+    return !!e.scan || reconnectPending(e) || backfillDue(e) || [...e.open].some((s) => !s.busy);
   }
   /** Soonest time a waiting retry becomes due (so follow-up work is scheduled for it, not only for ready work). */
   function nextDue(e: Entry) {
@@ -529,7 +535,7 @@ export function createHistoryService(deps: HistoryDeps) {
       // Keep working while someone is viewing; polling also drives this, so a missed timer is harmless.
       if (viewed(e) && !e.failure && moreWork(e)) {
         const due = nextDue(e);
-        const wait = e.scan || backfillDue(e) ? CONTINUE_MS : Math.max(250, Math.min(CONTINUE_MS * 4, (Number.isFinite(due) ? due : now()) - now()));
+        const wait = e.scan || reconnectPending(e) || backfillDue(e) ? CONTINUE_MS : Math.max(250, Math.min(CONTINUE_MS * 4, (Number.isFinite(due) ? due : now()) - now()));
         later(() => { if (!e.inflight && viewed(e)) kick(e); }, wait);
       }
     });
@@ -584,7 +590,7 @@ export function createHistoryService(deps: HistoryDeps) {
 
   /** Live stream reconnected: events during the outage are caught up by an immediate signature scan. */
   function catchUp(curves: string[]) {
-    for (const c of curves) { const e = byCurve.get(c); if (e) { e.scanDoneAt = 0; kick(e); } }
+    for (const c of curves) { const e = byCurve.get(c); if (e && viewed(e) && !e.poolError) { e.reconnectRevision++; kick(e); } }
   }
 
   function viewedCurves() {
@@ -673,7 +679,7 @@ export function createHistoryService(deps: HistoryDeps) {
     const arch = e.pool && e.archive?.data ? e.archive.data : null;
     for (const s of [...chartRows, ...(arch?.swaps ?? [])]) { if (oldest == null || s.blockTime < oldest) oldest = s.blockTime; if (newest == null || s.blockTime > newest) newest = s.blockTime; }
     const pend = e.open.size + (e.scan ? e.scan.rows.length : 0);
-    const coverage: Coverage = e.seedLoading || !e.scanDoneAt || e.scan || pend || e.back.state === "in_progress" ? "in_progress" : historyFullyScanned(e) ? "complete" : "incomplete";
+    const coverage: Coverage = e.seedLoading || !e.scanDoneAt || e.scan || reconnectPending(e) || pend || e.back.state === "in_progress" ? "in_progress" : historyFullyScanned(e) ? "complete" : "incomplete";
     const retryAt = cooling && (blockedByCooldown || e.failure?.kind === "rate_limited") ? (deps.cooldownUntil?.() ?? null) : null;
     let state: HistoryState;
     let error: string | null = e.failure?.message ?? null;

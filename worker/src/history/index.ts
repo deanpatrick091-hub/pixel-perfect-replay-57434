@@ -20,6 +20,7 @@ const indexedSeed = process.env.ENABLE_INDEXED_CHART_SEED === "true" ? createInd
 svc = createHistoryService({
   rpc, coolingDown: rpcCoolingDown, cooldownUntil: rpcCooldownUntil,
   onChange: (id) => changeListeners.forEach((f) => f(id)),
+  onPoolReady: () => { if (config.wsEnabled) live.setWanted(svc.viewedCurves()); },
   live: config.wsEnabled ? live : undefined,
   indexedHints: indexedSeed?.hints,
   archive: process.env.DISABLE_BUNDLED_CHART_HISTORY === "true" ? undefined : bundledShekelArchive(),

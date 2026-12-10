@@ -1,3 +1,4 @@
+import { findMarkets } from "../../src/lib/market/market-search.ts";
 import { applySubscriptionMessage, MAX_WS_MESSAGE_BYTES } from "./subscriptions.ts";
 import http from "node:http";
 import { gzip } from "node:zlib";
@@ -71,9 +72,8 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       return json(req, res, 200, { seq: store.seq, reference: reference(), markets: list });
     }
     if (p === "/api/search") {
-      const q = (u.searchParams.get("q") ?? "").trim().toLowerCase();
-      const list = [...store.markets.values()].filter((m) => !q || m.mint.toLowerCase() === q || m.address.toLowerCase() === q ||
-        (m.symbol ?? "").toLowerCase().includes(q) || (m.name ?? "").toLowerCase().includes(q)).slice(0, 200).map((m) => summary(store, m));
+      const q = u.searchParams.get("q") ?? "";
+      const list = findMarkets(store.markets.values(),q,200).map(m=>summary(store,m));
       return json(req, res, 200, { seq: store.seq, reference: reference(), markets: list });
     }
     const mm = p.match(/^\/api\/markets\/(.+)$/);

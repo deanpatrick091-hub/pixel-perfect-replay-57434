@@ -212,3 +212,35 @@ test("high volume: retained swaps and open scans are bounded and trimming is dis
   assert.ok((s.trimmedSwaps ?? 0) + (s.droppedTransactions ?? 0) > 0, "trimming disclosed");
   assert.notEqual(s.state, "ok");
 });
+
+test("reconnect during an older inflight scan immediately catches the missed interval",async()=>{
+ const m=market();
+ const at=1_700_000_000_000;
+ let releases!:()=>void, pending!:()=>void;
+ const started=new Promise<void>(resolve=>{pending=resolve;});
+ const delay=new Promise<void>(resolve=>{releases=resolve;});
+ const asks:(string|undefined)[]=[];
+ const svc=createHistoryService({
+   now:()=>at, coolingDown:()=>false,later:()=>{},
+   rpc:async <T,>(method:string,params:unknown[])=>{
+     if(method==="getSignaturesForAddress"){
+       const until=(params[1] as {until?:string}).until;
+       asks.push(until);
+       if(asks.length===1){pending();await delay;return [sig("BeforeReconnect",100)] as T;}
+       return [sig("DuringReconnect",101)] as T;
+     }
+     const slot=params[0]==="DuringReconnect"?101:100;
+     return tx(slot,Math.floor(at/1000)+slot,[eventData({sol:1_000_000n,tok:1_000_000n,buy:true})]) as T;
+   },
+ });
+ svc.history(m,m.id,1);
+ await started;
+ svc.catchUp([curve]);
+ releases();
+ await svc._inflight(m.id);
+ const chart=svc.history(m,m.id,1);
+ assert.deepEqual(asks,[undefined,"BeforeReconnect"]);
+ assert.equal(chart.swaps,2);
+ assert.equal(chart.coverage,"complete");
+ assert.deepEqual(chart.candles.map(c=>c.buys),[1,1]);
+});
