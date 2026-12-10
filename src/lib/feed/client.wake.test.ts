@@ -210,3 +210,52 @@ describe("FeedClient chart requests across worker URL changes", () => {
     expect(f).not.toHaveBeenCalled();
   });
 });
+
+it("Discovers from one snapshot before handshake without overwriting newer websocket rows", async()=>{
+ rpc.mockResolvedValue(hb(100));
+ const refs={ "SOL/USD": {price:102,updatedAt:45,source:"ws",fresh:true}};
+ let finish:(res:Response)=>void=()=>{};
+ const pending=new Promise<Response>(resolve=>{finish=resolve;});
+ const f=vi.fn(()=>pending);
+ vi.stubGlobal("fetch", f);
+ const c=await client();
+ c.watch("discovery");c.start();await tick();
+ expect(f).toHaveBeenCalledTimes(1);
+ expect(c.status).not.toBe("connected");
+ const ws=FakeWS.all[0]!;
+ ws.onopen!();
+ ws.onmessage!({data:JSON.stringify({type:"batch",seq:9,reference:refs,markets:[{id:"same",symbol:"LATEST"}],trades:[]})});
+ finish(new Response(JSON.stringify({seq:3,reference:null,markets:[{id:"same",symbol:"EARLIER"},{id:"snapshot",symbol:"NEW"}]})));
+ await tick();
+ expect(f).toHaveBeenCalledTimes(1);
+ expect(c.seq).toBe(9); expect(c.reference).toEqual(refs);
+ expect(c.markets.get("same")?.symbol).toBe("LATEST");
+ expect(c.markets.get("snapshot")?.symbol).toBe("NEW");
+});
+
+it("shows fresh discovery rows without waiting for a slow websocket or claiming it is live", async()=>{
+ rpc.mockResolvedValue(hb(100));
+ const f=vi.fn(async()=>new Response(JSON.stringify({markets:[{id:"snapshot",symbol:"NEW"}],seq:4,reference:null})));
+ vi.stubGlobal("fetch",f);
+ const c=await client();
+ c.watch("discovery");c.start();await tick();
+ expect(c.markets.get("snapshot")?.symbol).toBe("NEW");
+ expect(c.status).not.toBe("connected");
+ FakeWS.all[0]!.onopen!();await tick();
+ expect(f).toHaveBeenCalledTimes(1);
+});
+
+it("bounds long-running discovery without evicting the viewed chart",async()=>{
+ rpc.mockResolvedValue(hb(100));
+ vi.stubGlobal("fetch",vi.fn(async()=>new Response(JSON.stringify({markets:[],seq:0,reference:null}))));
+ const c=await client();
+ c.watch("market:pinned");c.start();await tick();
+ const ws=FakeWS.all[0]!;
+ const feed=(seq:number,markets:unknown[])=>ws.onmessage!({data:JSON.stringify({type:"batch",seq,markets,trades:[]})});
+ feed(1,[{id:"pinned",symbol:"PIN"}]);
+ for(let i=0;i<20;i++) feed(i+2,Array.from({length:300},(_,j)=>({id:`market-${i}-${j}`})));
+ expect(c.markets.size).toBe(3000);
+ expect(c.markets.get("pinned")?.symbol).toBe("PIN");
+ expect(c.markets.has("market-19-299")).toBe(true);
+ expect(c.markets.has("market-0-0")).toBe(false);
+});

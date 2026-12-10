@@ -86,6 +86,7 @@ export function usePulseIndex(markets: readonly MarketSummary[], enabled: boolea
   const lastChecked = useRef(new Map<string,number>());
   const [index,setIndex] = useState(empty);
   const [checked,setChecked] = useState(false);
+  const [unavailable,setUnavailable] = useState(false);
   useEffect(()=>{
     if (!enabled) return;
     let disposed=false, working=false, nextAllowed=0;
@@ -97,6 +98,7 @@ export function usePulseIndex(markets: readonly MarketSummary[], enabled: boolea
       const picks=selectPulseCandidates(current.current,known.current,lastChecked.current,now);
       if (!picks.length) { setChecked(true); return; }
       working=true;
+      let checkedBatches=0;
       const updates = new Map(known.current);
       const allIds = new Set(current.current.map(m=>m.id));
       for (const [id,q] of updates) if (!allIds.has(id) || now-q.asOf>INDEX_MAX_AGE_MS) updates.delete(id);
@@ -117,12 +119,27 @@ export function usePulseIndex(markets: readonly MarketSummary[], enabled: boolea
             const remote=Date.parse(res.headers.get("date")??"");
             const asOf=Math.min(observed-(Number.isFinite(age)&&age>0?age*1000:0),Number.isFinite(remote)?remote:observed);
             const rows=parsePulseResponse(await res.json(),batch,asOf);
-            for(const m of batch) lastChecked.current.set(m.id,observed);
-            for(const [id,q] of rows) updates.set(id,q);
+            if(disposed||ctl.signal.aborted||document.hidden) break;
+            checkedBatches++;
+            const eligible = new Map(current.current.map(m=>[m.id,identity(m)]));
+            for(const m of batch) {
+              const actual = eligible.get(m.id), requested = identity(m);
+              if (!actual || !requested || actual.mint!==requested.mint || actual.venue!==requested.venue || actual.address!==requested.address) continue;
+              lastChecked.current.set(m.id,observed);
+              const q=rows.get(m.id);
+              if(q && (!updates.has(m.id)||q.asOf>=updates.get(m.id)!.asOf)) updates.set(m.id,q);
+            }
+            // Publish each exact, validated batch while later requests are still running.
+            // Clone so in-flight mutation cannot change a rendered snapshot.
+            known.current=new Map(updates); setIndex(known.current);
           } catch { break; }
           finally { clearTimeout(timeout); inflight=null; }
         }
-        if(!disposed){ known.current=updates; setIndex(updates); setChecked(true); }
+        if(!disposed&&!document.hidden){
+          known.current=updates; setIndex(updates);
+          const complete=checkedBatches===Math.ceil(picks.length/MAX_BATCH);
+          setChecked(complete); setUnavailable(!complete);
+        }
       } finally { working=false; }
     };
     const onVisibility=()=>{ if(document.visibilityState==="hidden") inflight?.abort(); else void refresh(); };
@@ -131,5 +148,5 @@ export function usePulseIndex(markets: readonly MarketSummary[], enabled: boolea
     document.addEventListener("visibilitychange",onVisibility);
     return ()=>{ disposed=true; inflight?.abort(); clearInterval(timer); document.removeEventListener("visibilitychange",onVisibility); };
   },[enabled]);
-  return {index,checked};
+  return {index,checked,unavailable};
 }
