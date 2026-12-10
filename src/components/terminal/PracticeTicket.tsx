@@ -8,11 +8,14 @@ import { mergePracticeMark, usePracticeMarks } from "@/lib/practice/marks";
 import { useValuationPositions } from "@/lib/practice/valuation-positions";
 import { useReserveMarks } from "@/lib/practice/reserve-marks";
 import { cn } from "@/lib/utils";
+import { fillPnlCard, openPnlCard, realisedPnlCard } from "@/lib/practice/pnl-card";
+import { PnlCardTrigger, usePnlCard } from "./PracticePnlCardTrigger";
 
 export function PracticeTicket({ m, quote, showFills, markets }: {
   markets?: ReadonlyMap<string, MarketSummary>; m: MarketSummary; quote: PracticeQuote | null; showFills?: () => void;
 }) {
   const { account, ready, failure } = usePractice();
+  const pnlCard = usePnlCard();
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [amount, setAmount] = useState("");
   const [all, setAll] = useState(false);
@@ -88,8 +91,13 @@ export function PracticeTicket({ m, quote, showFills, markets }: {
     <dl className="grid grid-cols-2 gap-2 rounded border border-border bg-background p-2 text-xs">
       <div><dt className="text-muted-foreground">Cash</dt><dd className="num font-semibold">{ready && !failure ? fmtUsd(account.cashUsd) : "—"}</dd></div>
       <div><dt className="text-muted-foreground">Equity{total.estimated ? " (est.)" : ""}</dt><dd className="num font-semibold">{ready && !failure ? fmtUsd(total.equity) : "—"}</dd></div>
-      <div><dt className="text-muted-foreground">Open P&L{total.estimated ? " (est.)" : ""}</dt><dd className={cn("num", total.unrealized < 0 ? "text-down" : "text-up")}>{ready && !failure ? fmtUsd(total.unrealized) : "—"}</dd></div>
-      <div><dt className="text-muted-foreground">Closed P&L</dt><dd className={cn("num", account.realizedUsd < 0 ? "text-down" : "text-up")}>{ready && !failure ? fmtUsd(account.realizedUsd) : "—"}</dd></div>
+      <div><dt className="text-muted-foreground">Open P&L{total.estimated ? " (est.)" : ""}</dt><dd className={cn("num", total.unrealized < 0 ? "text-down" : "text-up")}>{ready && !failure
+        ? openPositions.length ? <PnlCardTrigger label="Portfolio open" value={total.unrealized} onOpen={pnlCard.open}
+          build={() => openPnlCard("Portfolio", total.unrealized, openPositions.reduce((sum, p) => sum + p.costUsd, 0), total.value, total.estimated, now)} />
+          : fmtUsd(total.unrealized) : "—"}</dd></div>
+      <div><dt className="text-muted-foreground">Closed P&L</dt><dd className={cn("num", account.realizedUsd < 0 ? "text-down" : "text-up")}>{ready && !failure
+        ? account.fills.some(f => f.side === "sell" && f.realizedUsd != null) ? <PnlCardTrigger label="Portfolio closed" value={account.realizedUsd}
+          onOpen={pnlCard.open} build={() => realisedPnlCard(account.fills, account.realizedUsd, now)} /> : fmtUsd(account.realizedUsd) : "—"}</dd></div>
     </dl>
     <div className="grid grid-cols-2 gap-1 rounded bg-background p-0.5" role="group" aria-label="Trade side">
       {(["buy", "sell"] as const).map(s => <button key={s} type="button" disabled={pending}
@@ -121,8 +129,11 @@ export function PracticeTicket({ m, quote, showFills, markets }: {
     {error && <p className="text-xs text-foreground" role="alert">{error}</p>}
     {filled && <div role="status" className="rounded border border-border px-2 py-1 text-xs">
       <span>{filled.side === "buy" ? "Paper buy" : "Paper sell"} saved: {fmtQty(filled.qty)} @ {fmtPrice(filled.priceUsd)}</span>
+      {filled.side === "sell" && filled.realizedUsd != null && <span className="ml-1"><PnlCardTrigger label={`${m.symbol} realised sell`}
+        value={filled.realizedUsd} onOpen={pnlCard.open} build={() => fillPnlCard(filled)!} /></span>}
       {showFills && <Button type="button" size="xs" variant="ghost" onClick={showFills}>View on chart</Button>}
     </div>}
     <p className="text-[11px] text-muted-foreground">Simulated at the displayed reference price. Saved in this browser. No wallet or real funds.</p>
+    {pnlCard.dialog}
   </section>;
 }

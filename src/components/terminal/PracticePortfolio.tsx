@@ -7,6 +7,8 @@ import { usePracticeMarks } from "@/lib/practice/marks";
 import { useReserveMarks } from "@/lib/practice/reserve-marks";
 import { useValuationPositions } from "@/lib/practice/valuation-positions";
 import { usePractice } from "@/lib/practice/store";
+import { fillPnlCard, openPnlCard, realisedPnlCard } from "@/lib/practice/pnl-card";
+import { PnlCardTrigger, usePnlCard } from "./PracticePnlCardTrigger";
 import { PaperBadge } from "./bits";
 
 function LedgerTable({ title, headings, children }: { title: string; headings: string[]; children: ReactNode }) {
@@ -27,6 +29,7 @@ function LedgerTable({ title, headings, children }: { title: string; headings: s
 
 export function PracticePortfolio() {
   const { account, ready, failure } = usePractice();
+  const pnlCard = usePnlCard();
   const feed = useFeed();
   const positions = useValuationPositions(ready && !failure ? Object.values(account.positions) : [], feed.markets);
   const indexed = usePracticeMarks(positions, feed.workerUrl);
@@ -54,7 +57,12 @@ export function PracticePortfolio() {
           {stats.map(([label, value], index) => (
             <div key={label} className="panel px-3 py-2">
               <dt className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}{totals.estimated && index >= 1 && index <= 3 ? " (est.)" : ""}</dt>
-              <dd className="num text-sm font-semibold">{fmtUsd(value)}</dd>
+              <dd className="num text-sm font-semibold">
+                {index === 3 && positions.length > 0 ? <PnlCardTrigger value={value} label="Portfolio unrealised"
+                  onOpen={pnlCard.open} build={() => openPnlCard("Portfolio", value, positions.reduce((sum, p) => sum + p.costUsd, 0), totals.value, totals.estimated, now)} />
+                  : index === 4 && account.fills.some(f => f.side === "sell" && f.realizedUsd != null) ? <PnlCardTrigger value={value}
+                    label="Portfolio realised" onOpen={pnlCard.open} build={() => realisedPnlCard(account.fills, value, now)} /> : fmtUsd(value)}
+              </dd>
             </div>
           ))}
         </dl>
@@ -73,7 +81,9 @@ export function PracticePortfolio() {
                 <td className="num px-3 py-1.5">{fmtPrice(p.costUsd / p.qty)}</td>
                 <td className="num px-3 py-1.5">{fmtPrice(mark)}<span className="ml-1 text-[10px] text-muted-foreground">{live ? "Current" : "Last fill"}</span></td>
                 <td className="num px-3 py-1.5">{fmtUsd(value)}</td>
-                <td className="num px-3 py-1.5">{fmtUsd(value - p.costUsd)}</td>
+                <td className="num px-3 py-1.5"><PnlCardTrigger value={value - p.costUsd}
+                  label={`${p.symbol ?? p.mint.slice(0, 6)} unrealised`} onOpen={pnlCard.open}
+                  build={() => openPnlCard(p.symbol ?? p.mint.slice(0, 6), value - p.costUsd, p.costUsd, value, !live, now)} /></td>
               </tr>;
             })}
         </LedgerTable>
@@ -88,10 +98,13 @@ export function PracticePortfolio() {
               <td className="num px-3 py-1.5">{fmtPrice(f.priceUsd)}</td>
               <td className="num px-3 py-1.5">{fmtUsd(f.notionalUsd)}</td>
               <td className="num px-3 py-1.5">{fmtUsd(f.feeUsd)}</td>
-              <td className="num px-3 py-1.5">{fmtUsd(f.realizedUsd)}</td>
+              <td className="num px-3 py-1.5">{f.side === "sell" && f.realizedUsd != null
+                ? <PnlCardTrigger value={f.realizedUsd} label={`${f.symbol ?? f.mint.slice(0, 6)} realised sell`}
+                  onOpen={pnlCard.open} build={() => fillPnlCard(f)!} /> : fmtUsd(f.realizedUsd)}</td>
             </tr>)}
         </LedgerTable>
       </>}
+      {pnlCard.dialog}
     </section>
   );
 }
