@@ -1,3 +1,4 @@
+import { applySubscriptionMessage, MAX_WS_MESSAGE_BYTES } from "./subscriptions.ts";
 import http from "node:http";
 import { gzip } from "node:zlib";
 import { WebSocketServer, WebSocket } from "ws";
@@ -154,7 +155,7 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
     json(req, res, 404, { error: "not found" });
   });
 
-  const wss = new WebSocketServer({ server, path: "/ws" });
+  const wss = new WebSocketServer({ server, path: "/ws", maxPayload: MAX_WS_MESSAGE_BYTES });
   const clients = new Set<Client>();
   const viewing = () => {
     const s = new Set<string>();
@@ -171,13 +172,11 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
     const c: Client = { ws, topics: new Set(), pending: new Map(), trades: [], charts: new Set() };
     clients.add(c);
     ws.send(JSON.stringify({ type: "hello", seq: store.seq, reference: reference() }));
+    ws.on("error", () => { /* Transport closes oversized or broken connections. */ });
     ws.on("message", (raw) => {
-      let msg: any;
+      let msg: unknown;
       try { msg = JSON.parse(raw.toString()); } catch { return; }
-      const topics: string[] = Array.isArray(msg.topics) ? msg.topics.filter((t: unknown) => typeof t === "string").slice(0, 20) : [];
-      if (msg.op === "sub") topics.forEach((t) => c.topics.add(t));
-      if (msg.op === "unsub") topics.forEach((t) => c.topics.delete(t));
-      viewing();
+      if (applySubscriptionMessage(c.topics, msg)) viewing();
     });
     ws.on("close", () => { clients.delete(c); viewing(); });
   });
