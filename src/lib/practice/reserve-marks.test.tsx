@@ -1,4 +1,5 @@
 import { webcrypto } from "node:crypto";
+import { setTimeout as realDelay } from "node:timers/promises";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import cies from "@/test/fixtures/cies-finalized-migration.json";
@@ -95,7 +96,11 @@ it("starts with the first usable exact conversion and immediately batches proven
  expect(requests).toHaveLength(0);
  const then=Date.now();
  hook.rerender({index:{[mint]:spot()}});
- await act(async()=>{for(let i=0;i<10;i++)await new Promise<void>(resolve=>setImmediate(resolve));});
+ // WebCrypto uses real worker threads even while the application clock is fake.
+ await act(async()=>{
+   const deadline=performance.now()+1_500;
+   while(requests.length<2&&performance.now()<deadline) await realDelay(5);
+ });
  expect(requests).toHaveLength(2);
  expect(requests[0]).toMatchObject({at:then,addresses:[target.address,mint]});
  expect(requests[1]).toMatchObject({at:then,min:501});
