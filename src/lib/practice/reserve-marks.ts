@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { quoteIsFresh, type PracticePosition, type PracticeQuote } from "./ledger";
+import { QUOTE_MS, quoteIsFresh, type PracticePosition, type PracticeQuote } from "./ledger";
 
 const RPC = "https://solana-rpc.publicnode.com";
 const PUMP = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
@@ -20,6 +20,7 @@ type Target = Id & {address:string;kind:"curve"|"pool"};
 type Verified = Target & { accounts:string[]; decimals?:number };
 type Snapshot = {slot:number;values:(ReserveAccount|null)[]};
 type Marks = Record<string, PracticeQuote>;
+type ReserveMarks = Record<string, PracticeQuote & { fxAt?: number }>;
 
 function keyBytes(s: string) {
   if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s)) return null;
@@ -120,23 +121,34 @@ export function readReserveSol(p:Verified, accounts:(ReserveAccount|null|undefin
   return Number.isFinite(sol)&&sol>0?sol:null;
 }
 
-export async function readAccounts(addresses:string[],signal:AbortSignal,commitment:"confirmed"|"finalized"="confirmed"):Promise<Snapshot|null>{
+export async function readAccounts(addresses:string[],signal:AbortSignal,commitment:"confirmed"|"finalized"="confirmed",minContextSlot?:number):Promise<Snapshot|null>{
   if(!addresses.length || Date.now()<cooldown)return null;
   const r=await fetch(RPC,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({
-    jsonrpc:"2.0",id:1,method:"getMultipleAccounts",params:[addresses,{encoding:"base64",commitment}]
+    jsonrpc:"2.0",id:1,method:"getMultipleAccounts",params:[addresses,{encoding:"base64",commitment,...(minContextSlot===undefined?{}:{minContextSlot})}]
   }),credentials:"omit",cache:"no-store",redirect:"error",signal});
   if(r.status===429||r.status===503||r.status===403){cooldown=Date.now()+60_000;return null;}
   if(!r.ok)return null;
   const j=await r.json();
   if(j?.error?.code===429||j?.error?.code===403){cooldown=Date.now()+60_000;return null;}
   const slot=j?.result?.context?.slot, values=j?.result?.value;
-  return Number.isSafeInteger(slot)&&slot>0&&Array.isArray(values)&&values.length===addresses.length?{slot,values}:null;
+  return Number.isSafeInteger(slot)&&slot>0&&(minContextSlot===undefined||slot>=minContextSlot)&&Array.isArray(values)&&values.length===addresses.length?{slot,values}:null;
 }
 
-export function preferReserveMarks(indexed:Marks,fast:Marks,now=Date.now()):Marks{
+export function preferReserveMarks(indexed:Marks,fast:ReserveMarks,now=Date.now()):Marks{
   const result={...indexed};
-  for(const q of Object.values(fast))if(quoteIsFresh(q,now)&&now-q.at<RESERVE_FRESH_MS&&indexed[q.mint]?.marketId===q.marketId)result[q.mint]=q;
+  for(const q of Object.values(fast)){
+    const base=indexed[q.mint];
+    if(quoteIsFresh(base??null,now)&&base?.marketId===q.marketId&&base.mint===q.mint
+      &&quoteIsFresh(q,now)&&now-q.at<RESERVE_FRESH_MS&&quoteIsFresh({...q,at:q.fxAt??base.at},now)) result[q.mint]=q;
+  }
   return result;
+}
+
+function valuationRate(p:Target,indexed:Marks,now:number) {
+  const q=indexed[p.mint];
+  if(!quoteIsFresh(q??null,now)||!q?.sol||q.marketId!==p.marketId||q.mint!==p.mint)return null;
+  const value=q.usd/q.sol;
+  return Number.isFinite(value)&&value>0?{value,at:q.at}:null;
 }
 
 /** Confirmed on-chain reserve prices for paper valuation only; no chart, balances, or fills are changed. */
@@ -144,70 +156,110 @@ export function useReserveMarks(positions:PracticePosition[],indexed:Marks,prefe
   const key=JSON.stringify(positions.map(({marketId,mint,symbol})=>({marketId,mint,symbol})).sort((a,b)=>a.mint.localeCompare(b.mint)));
   const targets=useMemo(()=> (JSON.parse(key) as Id[]).flatMap(p=>{const t=reserveTarget(p);return t?[t]:[];}),[key]);
   const quotes=useRef(indexed);quotes.current=indexed;
-  const [marks,setMarks]=useState<Marks>({});
+  const wake=useRef<(()=>void)|null>(null);
+  const [marks,setMarks]=useState<ReserveMarks>({});
+  // A usable conversion can arrive after mounting. Wake once for a change in eligible
+  // exact markets, not for each price tick, and retain the existing shared poll cadence.
+  const readyKey=JSON.stringify(targets.filter(p=>valuationRate(p,indexed,Date.now())).map(p=>p.marketId));
   useEffect(()=>{
     if(!targets.length)return;
-    let stopped=false, running=false, cursor=0,lastSlot=0;
+    let stopped=false, running=false, cursor=0,lastStart=-Infinity;
     let request:AbortController|null=null;
+    let timer:ReturnType<typeof setTimeout>|undefined;
     const metadata=new Map<string,Verified>();
     const rejected=new Map<string,number>();
+    const lastMarksSlots=new Map<string,number>();
     const preferred=targets.find(p=>p.mint===preferredMint);
     const others=targets.filter(p=>p!==preferred);
     const hidden=()=>document.visibilityState==="hidden";
-    const refresh=async()=>{
-      if(stopped||running||hidden()||Date.now()<cooldown)return;
-      const batch=preferred?[preferred]:[];
-      const count=Math.min(MAX_POSITIONS-batch.length,others.length);
-      for(let i=0;i<count;i++)batch.push(others[cursor++%others.length]!);
-      const now=Date.now();
-      const rates=new Map(batch.flatMap(p=>{
-        const q=quotes.current[p.mint]??null;
-        return quoteIsFresh(q,now)&&q.marketId===p.marketId&&q.mint===p.mint&&q.sol ? [[p.mint,q.usd/q.sol] as const]:[];
-      }));
-      const eligible=batch.filter(p=>rates.has(p.mint));
-      if(!eligible.length)return;
-      running=true;
+    const guarded=()=>!stopped&&!hidden();
+    const read=async(addresses:string[],floor?:number)=>{
+      if(!guarded()||!addresses.length||Date.now()<cooldown)return null;
       const ctrl=new AbortController();request=ctrl;
+      lastStart=Date.now();
       const timeout=setTimeout(()=>ctrl.abort(),2_800);
       try{
-        const pending=eligible.filter(p=>!metadata.has(p.marketId)&&(rejected.get(p.marketId)??0)<=now);
-        const verified=eligible.flatMap(p=>metadata.get(p.marketId)??[]);
-        const addresses=[...new Set([...pending.flatMap(p=>[p.address,p.mint]),...verified.flatMap(p=>p.accounts)])];
-        const result=await readAccounts(addresses,ctrl.signal);
-        if(!result||result.slot<=lastSlot||ctrl.signal.aborted||stopped||hidden())return;
-        lastSlot=result.slot;
-        const at=Date.now(), byAddress=new Map(addresses.map((a,i)=>[a,result.values[i]]));
-        await Promise.all(pending.map(async p=>{
-          const mintAccount=byAddress.get(p.mint);
-          const mint=bytes(mintAccount);
-          const v=await verifyReserveTarget(p,byAddress.get(p.address),mintAccount);
-          if(v&&mint&&mint.length>=82&&mint[44]===6&&mint[45]===1&&TOKEN.has(mintAccount?.owner??""))metadata.set(p.marketId,{...v,decimals:6});
-          else rejected.set(p.marketId,at+60_000);
-        }));
-        if(ctrl.signal.aborted||stopped||hidden())return;
-        const next=eligible.flatMap(p=>{
-          const v=metadata.get(p.marketId);
-          if(!v||!v.accounts.every(a=>byAddress.has(a)))return [];
-          const sol=readReserveSol(v,v.accounts.map(a=>byAddress.get(a)));
-          if(!sol)return [];
-          const usd=sol*rates.get(p.mint)!;
-          const q={marketId:p.marketId,mint:p.mint,symbol:p.symbol,sol,usd,at};
-          return quoteIsFresh(q)?[[q.mint,q] as const]:[];
-        });
-        if(next.length)setMarks(previous=>({...previous,...Object.fromEntries(next)}));
-      }catch{/* Stay on the indexed mark when the on-chain source is unavailable. */}
-      finally{clearTimeout(timeout);request=null;running=false;}
+        const result=await readAccounts(addresses,ctrl.signal,"confirmed",floor);
+        return result&&!ctrl.signal.aborted&&guarded()?result:null;
+      }finally{clearTimeout(timeout);request=null;}
     };
-    const visibility=()=>{if(document.visibilityState==="hidden")request?.abort();else void refresh();};
-    void refresh();
-    const cycle=setInterval(refresh,RESERVE_REFRESH_MS);
+    const fields=(addresses:string[],result:Snapshot)=>new Map(addresses.map((a,i)=>[a,result.values[i]]));
+    const publish=(batch:Target[],byAddress:ReturnType<typeof fields>,slot:number)=>{
+      const at=Date.now();
+      const next=batch.flatMap(p=>{
+        const v=metadata.get(p.marketId);
+        const rate=valuationRate(p,quotes.current,at);
+        if(!v||!rate||slot<=(lastMarksSlots.get(p.marketId)??0)||!v.accounts.every(a=>byAddress.has(a)))return [];
+        const sol=readReserveSol(v,v.accounts.map(a=>byAddress.get(a)));
+        if(!sol)return [];
+        const q={marketId:p.marketId,mint:p.mint,symbol:p.symbol,sol,usd:sol*rate.value,at,fxAt:rate.at};
+        if(!quoteIsFresh(q,at))return [];
+        lastMarksSlots.set(p.marketId,slot);
+        return [[q.mint,q] as const];
+      });
+      if(next.length&&guarded())setMarks(previous=>({...previous,...Object.fromEntries(next)}));
+    };
+    const refresh=async()=>{
+      if(!guarded()||running||Date.now()<cooldown||Date.now()-lastStart<RESERVE_REFRESH_MS)return;
+      const candidates=others.filter(p=>valuationRate(p,quotes.current,Date.now()));
+      const batch=preferred&&valuationRate(preferred,quotes.current,Date.now())?[preferred]:[];
+      const count=Math.min(MAX_POSITIONS-batch.length,candidates.length);
+      for(let i=0;i<count;i++)batch.push(candidates[cursor++%candidates.length]!);
+      if(!batch.length)return;
+      running=true;
+      const now=Date.now();
+      try{
+        const pending=batch.filter(p=>!metadata.has(p.marketId)&&(rejected.get(p.marketId)??0)<=now);
+        const verified=batch.flatMap(p=>metadata.get(p.marketId)??[]);
+        const addresses=[...new Set([...pending.flatMap(p=>[p.address,p.mint]),...verified.flatMap(p=>p.accounts)])];
+        const result=await read(addresses);
+        if(!result)return;
+        const byAddress=fields(addresses,result);
+        const needVaults:Target[]=[];
+        await Promise.all(pending.map(async p=>{
+          const mintAccount=byAddress.get(p.mint), mint=bytes(mintAccount);
+          const v=await verifyReserveTarget(p,byAddress.get(p.address),mintAccount);
+          if(!guarded())return;
+          if(v&&mint&&mint.length>=82&&mint[44]===6&&mint[45]===1&&TOKEN.has(mintAccount?.owner??"")){
+            metadata.set(p.marketId,{...v,decimals:6});
+            if(!v.accounts.every(a=>byAddress.has(a))) needVaults.push(p);
+          }else rejected.set(p.marketId,Date.now()+60_000);
+        }));
+        if(!guarded())return;
+        publish(batch,byAddress,result.slot);
+        // Never guess vault addresses. Fetch them in one shared batch once the pool PDA
+        // and mint are proven; pull forward the next iteration only when the rest of
+        // this loop has no warmed reserve reads to preserve its rate and fairness.
+        if(needVaults.length&&!verified.length){
+          const nextAddresses=[...new Set(needVaults.flatMap(p=>metadata.get(p.marketId)!.accounts))];
+          const vaultSnapshot=await read(nextAddresses,result.slot);
+          if(vaultSnapshot)publish(needVaults,fields(nextAddresses,vaultSnapshot),vaultSnapshot.slot);
+        }
+      }catch{/* Stay on the indexed mark when the on-chain source is unavailable. */}
+      finally{running=false;}
+    };
+    const trigger=()=>{
+      clearTimeout(timer);
+      if(!guarded()||running)return;
+      void refresh().finally(()=>{
+        if(!guarded())return;
+        clearTimeout(timer);
+        const remaining=RESERVE_REFRESH_MS-(Date.now()-lastStart);
+        timer=setTimeout(trigger,remaining>0?remaining:RESERVE_REFRESH_MS);
+      });
+    };
+    wake.current=trigger;
+    const visibility=()=>{if(hidden()){clearTimeout(timer);request?.abort();}else trigger();};
+    trigger();
     document.addEventListener("visibilitychange",visibility);
-    return()=>{stopped=true;request?.abort();clearInterval(cycle);document.removeEventListener("visibilitychange",visibility);};
+    return()=>{stopped=true;wake.current=null;request?.abort();clearTimeout(timer);document.removeEventListener("visibilitychange",visibility);};
   },[targets,preferredMint]);
+  useEffect(()=>{wake.current?.();},[readyKey]);
   useEffect(()=>{
-    const oldest=Math.min(...Object.values(marks).map(q=>q.at+RESERVE_FRESH_MS));
+    const expiry=(q:ReserveMarks[string])=>Math.min(q.at+RESERVE_FRESH_MS,(q.fxAt??q.at)+QUOTE_MS);
+    const oldest=Math.min(...Object.values(marks).map(expiry));
     if(!Number.isFinite(oldest))return;
-    const timer=setTimeout(()=>setMarks(previous=>Object.fromEntries(Object.entries(previous).filter(([,q])=>Date.now()-q.at<RESERVE_FRESH_MS))),Math.max(0,oldest-Date.now())+1);
+    const timer=setTimeout(()=>setMarks(previous=>Object.fromEntries(Object.entries(previous).filter(([,q])=>Date.now()<expiry(q)))),Math.max(0,oldest-Date.now())+1);
     return()=>clearTimeout(timer);
   },[marks]);
   return preferReserveMarks(indexed,marks);

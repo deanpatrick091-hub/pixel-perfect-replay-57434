@@ -7,20 +7,15 @@ const DB = "bondfire-practice-v1";
 const TABLE = "ledger";
 const ID = "local-account";
 const INITIAL = newPractice();
-let current = INITIAL;
-let failure = false;
-let ready = false;
-let version = 0;
+const SERVER_SNAPSHOT = {account:INITIAL, ready:false, failure:false};
+let snapshot = SERVER_SNAPSHOT;
 let connection: Promise<IDBDatabase> | undefined;
 let channel: BroadcastChannel | undefined;
 const listeners = new Set<() => void>();
-const ssr = () => -1;
-const get = () => version;
+const ssr = () => SERVER_SNAPSHOT;
+const get = () => snapshot;
 function push(account: PracticeAccount | undefined, failed = false) {
-  if (account) current = account;
-  failure = failed;
-  ready = true;
-  version++;
+  snapshot = {account:account ?? snapshot.account, ready:true, failure:failed};
   listeners.forEach(l => l());
 }
 function open() {
@@ -60,7 +55,7 @@ function subscribe(l: () => void) {
   return () => { listeners.delete(l); };
 }
 export function usePractice() {
-  useSyncExternalStore(subscribe, get, ssr);
+  const observed = useSyncExternalStore(subscribe, get, ssr);
   useEffect(() => {
     if (!channel && typeof BroadcastChannel !== "undefined") {
       try {
@@ -73,7 +68,7 @@ export function usePractice() {
     window.addEventListener("focus", focus);
     return () => window.removeEventListener("focus", focus);
   }, []);
-  return { account: current, ready, failure };
+  return observed;
 }
 
 /** IndexedDB serializes read/write transactions across this browser's tabs. Never call a wallet or order server. */
