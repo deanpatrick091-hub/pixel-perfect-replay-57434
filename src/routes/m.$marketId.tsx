@@ -132,7 +132,7 @@ function Terminal() {
           } />
         </div>
         {m && <><aside className={cn("scroll-thin overflow-y-auto border-border lg:row-span-2", mobileTab !== "trade" && "hidden lg:block")}>
-          <PracticeTicket key={m.id} m={m} quote={orderQuote} showFills={showFills} />
+          <PracticeTicket key={m.id} m={m} quote={orderQuote} showFills={showFills} markets={feed.markets} />
         </aside>
         <div className={cn("flex min-h-0 flex-col border-border lg:border-r", mobileTab !== "tape" && "hidden lg:flex")}>
           <div className="flex items-center gap-2 border-b border-border px-2 py-1 text-xs">

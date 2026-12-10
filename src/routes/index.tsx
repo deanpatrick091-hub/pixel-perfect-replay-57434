@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { SlidersHorizontal } from "lucide-react";
 import { useFeed } from "@/lib/feed/client";
+import { sortedDiscoverMarkets } from "@/lib/feed/discovery-sort";
 import { isMoving, pulseActivity, pulsePriority, usePulseIndex } from "@/lib/feed/pulse";
 import { marketUsd, type MarketSummary } from "@/lib/feed/types";
 import { SetupState } from "@/components/terminal/AppShell";
@@ -78,7 +79,7 @@ function Discover() {
         const u = marketUsd(m, feed.reference);
         return s === "newest" ? m.launchedAt : s === "mcap" ? u.mcapUsd ?? 0 : s === "volume" ? u.volUsd("1h") ?? 0 : m.curveProgress ?? 0;
       };
-      out[k] = (out[k] ?? []).sort((a, b) => key(b) - key(a) || b.launchedAt - a.launchedAt).slice(0, 150);
+      out[k] = sortedDiscoverMarkets(out[k] ?? [], key, 150);
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
