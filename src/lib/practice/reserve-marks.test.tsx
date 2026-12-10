@@ -73,6 +73,43 @@ describe("fast valuation from confirmed reserves",()=>{
    amount=2_000_000_000n;
    await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
    expect(hook.result.current[mint]?.usd).toBeCloseTo(1);
-   expect(f).toHaveBeenCalledTimes(3);
+   expect(f).toHaveBeenCalledTimes(4); // Two cold proof reads, then the same 1.5-second warm cadence.
  });
+});
+
+it("starts with the first usable exact conversion and immediately batches proven vaults",async()=>{
+ vi.useFakeTimers({toFake:["Date","setInterval","clearInterval","setTimeout","clearTimeout"]});
+ vi.stubGlobal("crypto",webcrypto);
+ let slot=500;
+ const requests:{at:number;addresses:string[];min?:number}[]=[];
+ vi.stubGlobal("fetch",vi.fn(async(_url:string,request:RequestInit)=>{
+   const [addresses,opts]=JSON.parse(String(request.body)).params;
+   requests.push({at:Date.now(),addresses,min:opts.minContextSlot});
+   const value=addresses.includes(target.address)
+     ? [poolFixture,vaultFixture[0]]
+     : [balance(vaultFixture[1]!,100_000_000n),balance(vaultFixture[2]!,1_000_000_000n)];
+   return new Response(JSON.stringify({result:{context:{slot:++slot},value}}));
+ }));
+ const hook=renderHook(({index}:{index:Record<string,PracticeQuote>})=>useReserveMarks([pos],index),{initialProps:{index:{}}});
+ await act(async()=>{await vi.advanceTimersByTimeAsync(300);});
+ expect(requests).toHaveLength(0);
+ const then=Date.now();
+ hook.rerender({index:{[mint]:spot()}});
+ await act(async()=>{for(let i=0;i<10;i++)await new Promise<void>(resolve=>setImmediate(resolve));});
+ expect(requests).toHaveLength(2);
+ expect(requests[0]).toMatchObject({at:then,addresses:[target.address,mint]});
+ expect(requests[1]).toMatchObject({at:then,min:501});
+ expect(hook.result.current[mint]?.usd).toBeCloseTo(.5);
+ await act(async()=>{await vi.advanceTimersByTimeAsync(1499);});
+ expect(requests).toHaveLength(2);
+ await act(async()=>{await vi.advanceTimersByTimeAsync(1);});
+ expect(requests).toHaveLength(3);
+});
+
+it("does not pass through fresh reserves backed by expired conversion data",()=>{
+ const now=100_000;
+ const expired=spot(now-45_001), current=spot(now-2_000);
+ const fast={...spot(now-1_000),usd:.02,fxAt:expired.at};
+ expect(preferReserveMarks({[mint]:expired},{[mint]:fast},now)[mint]).toBe(expired);
+ expect(preferReserveMarks({[mint]:current},{[mint]:fast},now)[mint]).toBe(current);
 });

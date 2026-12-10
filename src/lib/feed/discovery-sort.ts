@@ -6,3 +6,11 @@ export function sortedDiscoverMarkets<T extends { launchedAt: number }>(
     .sort((a, b) => b.score - a.score || b.m.launchedAt - a.m.launchedAt)
     .slice(0, limit).map(({ m }) => m);
 }
+
+/** Keep the row under a pointer or focus in the same slot during interaction. */
+export function retainDiscoverOrder<T extends {id:string}>(ranked: readonly T[], locked: readonly T[], known: ReadonlyMap<string,T>, limit:number): T[] {
+  if(!locked.length) return ranked.slice(0,limit);
+  const retained = locked.map(m=>known.get(m.id)??m);
+  const found=new Set(retained.map(m=>m.id));
+  return [...retained,...ranked.filter(m=>!found.has(m.id))].slice(0,limit);
+}
