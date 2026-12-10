@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
 import { fmtAge, fmtCompact, fmtPrice } from "@/lib/format";
+import { currentDiscoverProgress } from "@/lib/feed/discovery-progress";
 import type { PulseActivity } from "@/lib/feed/pulse";
 import { marketUsd, type MarketSummary, type Reference } from "@/lib/feed/types";
 import { CopyButton, FeedBadge, TokenAvatar } from "./bits";
@@ -27,6 +28,7 @@ export const MarketRow = memo(function MarketRow({ m, reference, now, activity }
   const price = activity?.priceUsd ?? u.priceUsd;
   const flash = useFlash(price);
   const s = activity;
+  const progress=currentDiscoverProgress(m,now);
   return (
     <Link
       to="/m/$marketId"
@@ -50,14 +52,15 @@ export const MarketRow = memo(function MarketRow({ m, reference, now, activity }
           <span className="num">{fmtPrice(price)}</span>
           <FeedBadge m={m} />
         </div>
-        {m.curveProgress != null && m.status === "active" && (
+        {progress != null && (
           <div className="mt-1 flex items-center gap-1.5">
             <div className="h-1 flex-1 overflow-hidden rounded-full bg-surface-2">
-              <div className="h-full bg-primary" style={{ width: `${(m.curveProgress * 100).toFixed(1)}%` }} />
+              <div className="h-full bg-primary" style={{ width: `${(progress * 100).toFixed(1)}%` }} />
             </div>
-            <span className="num text-[10px] text-muted-foreground">{(m.curveProgress * 100).toFixed(0)}%</span>
+            <span className="num text-[10px] text-muted-foreground">{(progress * 100).toFixed(0)}%</span>
           </div>
         )}
+        {progress==null && m.kind==="curve" && m.status==="active" && m.curveProgress!=null && <p className="mt-1 text-[10px] text-muted-foreground">Curve progress not current</p>}
       </div>
     </Link>
   );
