@@ -5,6 +5,7 @@ import { useFeed } from "@/lib/feed/client";
 import { practiceTotals, quoteIsFresh } from "@/lib/practice/ledger";
 import { usePracticeMarks } from "@/lib/practice/marks";
 import { useReserveMarks } from "@/lib/practice/reserve-marks";
+import { useValuationPositions } from "@/lib/practice/valuation-positions";
 import { usePractice } from "@/lib/practice/store";
 import { PaperBadge } from "./bits";
 
@@ -27,12 +28,11 @@ function LedgerTable({ title, headings, children }: { title: string; headings: s
 export function PracticePortfolio() {
   const { account, ready, failure } = usePractice();
   const feed = useFeed();
-  const positions = Object.values(account.positions);
-  const openPositions = ready && !failure ? positions : [];
-  const indexed = usePracticeMarks(openPositions, feed.workerUrl);
-  const marks = useReserveMarks(openPositions, indexed);
+  const positions = useValuationPositions(ready && !failure ? Object.values(account.positions) : [], feed.markets);
+  const indexed = usePracticeMarks(positions, feed.workerUrl);
+  const marks = useReserveMarks(positions, indexed);
   const now = Date.now();
-  const totals = practiceTotals(account, marks, now);
+  const totals = practiceTotals({...account, positions:Object.fromEntries(positions.map(p => [p.mint,p]))}, marks, now);
   const stats = [
     ["Virtual cash", account.cashUsd],
     ["Positions value", totals.value],

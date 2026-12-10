@@ -1,7 +1,8 @@
 import { webcrypto } from "node:crypto";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { preferReserveMarks, readReserveSol, reserveTarget, useReserveMarks, verifyReserveTarget } from "./reserve-marks";
+import cies from "@/test/fixtures/cies-finalized-migration.json";
+import { verifyReserveMigration, preferReserveMarks, readReserveSol, reserveTarget, useReserveMarks, verifyReserveTarget } from "./reserve-marks";
 import type { PracticeQuote } from "./ledger";
 
 const vaultFixture = [{"owner":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","data":["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJSA4GP9rAwAGAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARIAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMac7q1agU9tRlNp8/Cj0g79YG/z+48SArScLtqn2+0/EwCcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAxpzurVqBT21GU2nz8KPSDv1gb/P7jxICtJwu2qfb7T8IAAAARG9vbUNvaW4EAAAARE9PTUAAAABodHRwczovL21ldGEudXhlbnRvLmlvL2RhdGEvYmNmZjc4OTctNzMwMS00NmRjLWEwOTUtMTg1MmNkZjBjYzJjAAAAAA==","base64"],"executable":false},{"owner":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb","data":["xpzurVqBT21GU2nz8KPSDv1gb/P7jxICtJwu2qfb7T/P5KBlLSZBanG8Hk0o8NMs7ZnvioCMr4GvOdsCbpwDbHgratHm7QAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgcAAAA=","base64"],"executable":false},{"owner":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA","data":["BpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAHP5KBlLSZBanG8Hk0o8NMs7ZnvioCMr4GvOdsCbpwDbJwVY5kMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEAAAA4thYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","base64"],"executable":false}];
@@ -27,6 +28,24 @@ describe("fast valuation from confirmed reserves",()=>{
    expect(await verifyReserveTarget({...target,mint:target.address},poolFixture,vaultFixture[0])).toBeNull();
    expect(readReserveSol({...v!,decimals:6},vaultFixture.slice(1))).toBeGreaterThan(0);
    expect(readReserveSol({...v!,decimals:6},[vaultFixture[2],vaultFixture[1]])).toBeNull();
+ });
+ it("requires a completed SOL curve and exact canonical SOL pool", async () => {
+   vi.stubGlobal("crypto",webcrypto);
+   const origin = {marketId:"solana:curve:5sFM5A96Uc9xZaULnXX4zCpfWXyxgLtQt2UcdVHS2khq",
+     mint:"PrTbtF2f8hobyyCmCrdtY1qJEPGiycC37BrRX7qpump",symbol:"CIES"};
+   const destination = "solana:pool:FDU3HNWLC5eLUCBrUQx8XyJAS7rx8TkKL7MxAxWccEuD";
+   const modify = (a:typeof cies.curve, offset:number, value:number) => {
+     const bytes = Uint8Array.from(atob(a.data[0]!), c=>c.charCodeAt(0));
+     bytes[offset]=value;
+     return {...a,data:[btoa(String.fromCharCode(...bytes)),"base64"]};
+   };
+   expect(await verifyReserveMigration(origin,destination,cies.curve,cies.pool)).toBe(true);
+   expect(await verifyReserveMigration(origin,destination,modify(cies.curve,48,0),cies.pool)).toBe(false);
+   expect(await verifyReserveMigration(origin,destination,modify(cies.curve,83,1),cies.pool)).toBe(false);
+   expect(await verifyReserveMigration(origin,destination,cies.curve,modify(cies.pool,9,1))).toBe(false);
+   expect(await verifyReserveMigration(origin,destination,cies.curve,modify(cies.pool,75,1))).toBe(false);
+   expect(await verifyReserveMigration(origin,destination,cies.curve,{...cies.pool,owner:cies.curve.owner})).toBe(false);
+   expect(await verifyReserveMigration(origin,marketId,cies.curve,cies.pool)).toBe(false);
  });
  it("falls back to the indexed mark when stale or for a different exact market",()=>{
    const old=spot(9000), faster={...old,usd:.02};

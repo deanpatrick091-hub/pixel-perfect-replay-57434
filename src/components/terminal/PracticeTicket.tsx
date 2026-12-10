@@ -5,11 +5,12 @@ import { fmtPrice, fmtQty, fmtUsd } from "@/lib/format";
 import { applyPracticeOrder, practiceTotals, previewPractice, quoteIsFresh, type PracticeFill, type PracticeOrder, type PracticeQuote } from "@/lib/practice/ledger";
 import { placePractice, usePractice } from "@/lib/practice/store";
 import { mergePracticeMark, usePracticeMarks } from "@/lib/practice/marks";
+import { useValuationPositions } from "@/lib/practice/valuation-positions";
 import { useReserveMarks } from "@/lib/practice/reserve-marks";
 import { cn } from "@/lib/utils";
 
-export function PracticeTicket({ m, quote, showFills }: {
-  m: MarketSummary; quote: PracticeQuote | null; showFills?: () => void;
+export function PracticeTicket({ m, quote, showFills, markets }: {
+  markets?: ReadonlyMap<string, MarketSummary>; m: MarketSummary; quote: PracticeQuote | null; showFills?: () => void;
 }) {
   const { account, ready, failure } = usePractice();
   const [side, setSide] = useState<"buy" | "sell">("buy");
@@ -27,12 +28,14 @@ export function PracticeTicket({ m, quote, showFills }: {
   }, []);
   const position = account.positions[m.mint];
   const held = position?.qty ?? 0;
-  const openPositions = ready && !failure ? Object.values(account.positions) : [];
+  const openPositions = useValuationPositions(ready && !failure ? Object.values(account.positions) : [], markets);
   const valuation = usePracticeMarks(openPositions, null, m.mint);
-  const selectedMark = mergePracticeMark(valuation[m.mint], quote, now);
+  const positionedMarketId = openPositions.find(p => p.mint === m.mint)?.marketId;
+  const selectedMark = quote?.marketId === positionedMarketId
+    ? mergePracticeMark(valuation[m.mint]?.marketId === positionedMarketId ? valuation[m.mint] : undefined, quote, now) : undefined;
   const marks = selectedMark ? { ...valuation, [m.mint]: selectedMark } : valuation;
   const currentMarks = useReserveMarks(openPositions, marks, m.mint);
-  const total = practiceTotals(account, currentMarks, now);
+  const total = practiceTotals({...account, positions:Object.fromEntries(openPositions.map(p => [p.mint,p]))}, currentMarks, now);
   const eligible = m.status === "active" && quoteIsFresh(quote, now) && quote.marketId === m.id && quote.mint === m.mint;
   const input = { marketId: m.id, mint: m.mint, side, amount: all ? held : Number(amount), all };
   let preview: ReturnType<typeof previewPractice> | null = null;
@@ -98,10 +101,11 @@ export function PracticeTicket({ m, quote, showFills }: {
       <input inputMode="decimal" disabled={pending} value={amount} onChange={e => updateAmount(e.target.value.replace(/[^0-9.]/g, ""))}
         placeholder="0.00" className="num rounded border border-input bg-background px-2 py-2 text-base text-foreground" />
     </label>
-    <div className="flex flex-wrap gap-1">
+    <div className="grid grid-cols-4 gap-1.5 lg:flex lg:flex-wrap lg:gap-1" role="group"
+      aria-label={side === "buy" ? "Quick buy amounts" : "Quick sell percentages"}>
       {side === "buy"
-        ? [25, 50, 100, 250].map(x => <Button key={x} type="button" size="xs" variant="chip" disabled={pending} onClick={() => updateAmount(String(x))}>${x}</Button>)
-        : [25, 50, 75, 100].map(x => <Button key={x} type="button" size="xs" variant="chip" disabled={pending || held <= 0}
+        ? [25, 50, 100, 250].map(x => <Button key={x} type="button" size="xs" variant="chip" className="h-11 min-w-0 px-1 lg:h-7 lg:px-2" disabled={pending} onClick={() => updateAmount(String(x))}>${x}</Button>)
+        : [25, 50, 75, 100].map(x => <Button key={x} type="button" size="xs" variant="chip" className="h-11 min-w-0 px-1 lg:h-7 lg:px-2" disabled={pending || held <= 0}
           onClick={() => updateAmount(String(held * x / 100), x === 100)}>{x}%</Button>)}
     </div>
     {side === "sell" && <div className="text-xs text-muted-foreground">Held: <span className="num">{fmtQty(held)} {m.symbol}</span></div>}

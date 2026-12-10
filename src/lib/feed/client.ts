@@ -19,6 +19,23 @@ export function parseWorkerMessage(data: unknown): { type: "hello" | "ref" | "ba
 
 const HEARTBEAT_MAX_AGE_MS = 60_000;
 const STALE_AFTER_MS = 20_000;
+const MAX_TAPE_ROWS = 200;
+
+function tradeForMarket(row: unknown, id?: string): row is Trade {
+  if (!row || typeof row !== "object" || "migration" in row) return false;
+  const t = row as Partial<Trade>;
+  return typeof t.marketId === "string" && (!id || t.marketId === id) &&
+    typeof t.id === "string" && !!t.id && Number.isFinite(t.receivedAt);
+}
+
+function mergeTape(id: string, current: Trade[], incoming: unknown[]) {
+  const byId = new Map<string, Trade>();
+  // Preserve an already-observed row when an older snapshot repeats the same trade ID.
+  for (const batch of [current, incoming]) for (const row of batch) {
+    if (tradeForMarket(row, id) && !byId.has(row.id)) byId.set(row.id, row);
+  }
+  return [...byId.values()].sort((a, b) => b.receivedAt - a.receivedAt).slice(0, MAX_TAPE_ROWS);
+}
 
 export class FeedClient {
   status: FeedStatus = "checking";
@@ -47,6 +64,7 @@ export class FeedClient {
   private backoff = 1000;
   private everConnected = false;
   private discoverGen = 0;
+  private tapeGeneration = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   /** URL whose /health answered ok JSON recently: lets us connect before the next heartbeat lands. */
   private wokenUrl: string | null = null;
@@ -56,6 +74,13 @@ export class FeedClient {
     { fetch: (...a) => fetch(...a), isVisible: () => typeof document === "undefined" || document.visibilityState === "visible" },
     () => this.onWake(),
   );
+
+  private setWorkerUrl(url: string) {
+    if (this.workerUrl === url) return;
+    this.tapeGeneration++;
+    this.tapes.clear();
+    this.workerUrl = url;
+  }
 
   private isVisible() { return typeof document === "undefined" || document.visibilityState === "visible"; }
   private safe(url: string | null | undefined) {
@@ -72,7 +97,7 @@ export class FeedClient {
       this.setup("waking", `The free host may take about a minute to wake up.${w.attempts > 1 && w.lastError ? ` (attempt ${w.attempts} of ${w.maxAttempts}: ${w.lastError})` : ""}`);
     } else if (w.state === "ready" && w.url) {
       this.wokenUrl = w.url; this.wokenAt = Date.now(); this.wakeFailedUrl = null;
-      this.workerUrl = w.url;
+      this.setWorkerUrl(w.url);
       this.status = "connecting"; this.setupKind = null; this.setupReason = "Market service is up — connecting…";
       this.waker.cancel();
       this.backoff = 1000; this.wsFailures = 0;
@@ -170,7 +195,7 @@ export class FeedClient {
       if (this.waker.state !== "idle") this.waker.cancel();
       if (this.setupKind === "waking") { this.status = this.ws ? this.status : "checking"; this.setupKind = null; }
       const changed = safeUrl !== this.workerUrl;
-      this.workerUrl = safeUrl;
+      this.setWorkerUrl(safeUrl);
       if (changed || (!this.ws && this.setupKind !== "unreachable")) this.connect();
     }
     this.notify();
@@ -181,9 +206,10 @@ export class FeedClient {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
     if (this.ws) { const old = this.ws; this.ws = null; old.close(); }
     if (this.status !== "setup") this.status = this.everConnected ? "reconnecting" : "connecting";
-    const ws = new WebSocket(this.workerUrl.replace(/^http/, "ws") + "/ws");
+    const source = this.workerUrl;
+    const ws = new WebSocket(source.replace(/^http/, "ws") + "/ws");
     this.ws = ws;
-    const current = () => this.ws === ws;
+    const current = () => this.ws === ws && this.workerUrl === source;
     ws.onopen = async () => {
       if (!current()) return;
       // Backoff/failure counters reset only on real data (onmessage): a socket the worker opens then rejects must not loop forever.
@@ -209,14 +235,14 @@ export class FeedClient {
       if (typeof msg.seq === "number") this.seq = msg.seq;
       if (msg.type === "batch") {
         for (const m of msg.markets as MarketSummary[]) this.markets.set(m.id, m);
-        for (const t of msg.trades as (Trade | { migration: unknown })[]) {
-          if ("migration" in t) continue;
-          const tape = this.tapes.get(t.marketId);
-          if (!tape) continue;
-          if (tape.some((x) => x.id === t.id)) continue;
-          tape.unshift(t);
-          if (tape.length > 200) tape.length = 200;
+        const tapeBatch = new Map<string, Trade[]>();
+        for (const t of msg.trades as unknown[]) {
+          if (!tradeForMarket(t) || !this.tapes.has(t.marketId)) continue;
+          const rows = tapeBatch.get(t.marketId) ?? [];
+          rows.push(t);
+          tapeBatch.set(t.marketId, rows);
         }
+        for (const [id, rows] of tapeBatch) this.tapes.set(id, mergeTape(id, this.tapes.get(id) ?? [], rows));
         // Read-only chart nudge: new verified swaps for a viewed market; the chart refetches its timeframe.
         if (Array.isArray(msg.charts)) for (const id of msg.charts) this.chartListeners.get(id)?.forEach((f) => f());
       }
@@ -254,14 +280,16 @@ export class FeedClient {
 
   async loadMarket(id: string, stillCurrent: () => boolean = () => true) {
     const url = this.workerUrl;
-    if (!url) return null;
+    if (!url || !stillCurrent()) return null;
+    const sourceGeneration = this.tapeGeneration;
+    if (!this.tapes.has(id)) this.tapes.set(id, []);
     const r = await fetch(`${url}/api/markets/${encodeURIComponent(id)}`);
     if (!r.ok) return null;
     const j = await r.json();
-    if (!stillCurrent() || this.workerUrl !== url) return null;
+    if (!stillCurrent() || this.workerUrl !== url || this.tapeGeneration !== sourceGeneration || j?.market?.id !== id) return null;
     this.reference = j.reference;
     for (const m of [j.market, ...(j.siblings ?? [])] as MarketSummary[]) this.markets.set(m.id, m);
-    this.tapes.set(id, j.tape ?? []);
+    this.tapes.set(id, mergeTape(id, this.tapes.get(id) ?? [], Array.isArray(j.tape) ? j.tape : []));
     this.notify();
     return j.market as MarketSummary;
   }
