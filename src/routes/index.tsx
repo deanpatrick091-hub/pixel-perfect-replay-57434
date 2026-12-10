@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { SlidersHorizontal } from "lucide-react";
 import { useFeed } from "@/lib/feed/client";
+import { createDiscoveryPreview, DISCOVERY_CACHE_KEY, readDiscoveryPreview, type Preview } from "@/lib/feed/discovery-preview";
+import { currentDiscoverProgress } from "@/lib/feed/discovery-progress";
 import { sortedDiscoverMarkets } from "@/lib/feed/discovery-sort";
 import { isMoving, pulseActivity, pulsePriority, usePulseIndex } from "@/lib/feed/pulse";
 import { marketUsd, type MarketSummary } from "@/lib/feed/types";
 import { SetupState } from "@/components/terminal/AppShell";
-import { MarketRow } from "@/components/terminal/MarketRow";
+import { MarketSearch } from "@/components/terminal/MarketSearch";
+import { DiscoveryRows } from "@/components/terminal/DiscoveryRows";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/")({
@@ -50,9 +53,19 @@ function Discover() {
   const [showFilters, setShowFilters] = useState(false);
   const [mobileCol, setMobileCol] = useState<string>("new");
   const [now, setNow] = useState(Date.now());
+  const [savedPreview,setSavedPreview]=useState<Preview|null>(null);
+  const wroteAt=useRef(0);
+  useEffect(()=>{try{setSavedPreview(readDiscoveryPreview(localStorage.getItem(DISCOVERY_CACHE_KEY),Date.now()));}catch{}},[]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const rows = useMemo(() => [...feed.markets.values()], [feed.version]);
+  useEffect(()=>{
+    const t=Date.now();
+    if(feed.status!=="connected"||!rows.length||t-wroteAt.current<60_000)return;
+    const p=createDiscoveryPreview(rows,t);
+    if(p){wroteAt.current=t;try{localStorage.setItem(DISCOVERY_CACHE_KEY,JSON.stringify(p));}catch{}}
+  },[rows,feed.status]);
+  const preview=!rows.length&&savedPreview&&now-savedPreview.savedAt<30*60_000?savedPreview:null;
   const pulse = usePulseIndex(rows, rows.length > 0);
   const activity = useMemo(() => new Map(rows.map(m => [m.id, pulseActivity(m, pulse.index.get(m.id), now)])),
     [rows, pulse.index, Math.floor(now / 1000)]);
@@ -77,7 +90,7 @@ function Discover() {
       const key = (m: MarketSummary) => {
         if (s === "activity") return pulsePriority(activity.get(m.id));
         const u = marketUsd(m, feed.reference);
-        return s === "newest" ? m.launchedAt : s === "mcap" ? u.mcapUsd ?? 0 : s === "volume" ? u.volUsd("1h") ?? 0 : m.curveProgress ?? 0;
+        return s === "newest" ? m.launchedAt : s === "mcap" ? u.mcapUsd ?? 0 : s === "volume" ? u.volUsd("1h") ?? 0 : currentDiscoverProgress(m,now) ?? -1;
       };
       out[k] = sortedDiscoverMarkets(out[k] ?? [], key, 150);
     }
@@ -85,7 +98,15 @@ function Discover() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, feed.version, activity, mode.active, filters, sorts, Math.floor(now / 5000)]);
 
-  if (feed.status === "setup" || (feed.status === "checking" && !feed.markets.size)) return <SetupState />;
+  if (preview) return <div className="space-y-3 p-3">
+    <h1 className="text-sm font-semibold">Recently seen markets</h1>
+    <p className="text-xs text-muted-foreground">Saved market names only. Live prices and activity are still loading.</p>
+    <div className="flex flex-wrap gap-2" aria-label="Market list preview">
+      {preview.rows.map(p=><Link key={p.id} to="/m/$marketId" params={{marketId:p.id}}
+        className="rounded border border-border bg-surface px-2 py-1.5 text-xs hover:bg-surface-2 focus-visible:bg-surface-2">{p.label}</Link>)}
+    </div>
+  </div>;
+  if ((feed.status === "setup" || feed.status === "checking") && !feed.markets.size) return <SetupState />;
 
   return (
     <div className="flex h-full flex-col">
@@ -98,7 +119,8 @@ function Discover() {
             className={cn("rounded px-2 py-1 text-xs", !mode.active ? "bg-background text-foreground" : "text-muted-foreground")}>All pairs</button>
         </div>
         <span className="hidden text-xs text-muted-foreground sm:inline">{mode.active ? "Ranked by recent buys and sells" : "Includes quiet markets"}</span>
-        <button onClick={() => setShowFilters((v) => !v)} className={cn("ml-auto inline-flex items-center gap-1 rounded px-2 py-1 text-xs hover:bg-accent", showFilters && "bg-accent")} aria-expanded={showFilters}>
+        <MarketSearch rows={rows} worker={feed.workerUrl} />
+        <button onClick={() => setShowFilters((v) => !v)} className={cn("inline-flex items-center gap-1 rounded px-2 py-1 text-xs hover:bg-accent", showFilters && "bg-accent")} aria-expanded={showFilters}>
           <SlidersHorizontal className="h-3.5 w-3.5" /> Filters
         </button>
       </div>
@@ -126,15 +148,12 @@ function Discover() {
                 <option value="progress">Curve progress</option>
               </select>
             </div>
-            <div className="scroll-thin min-h-0 flex-1 overflow-y-auto [overflow-anchor:auto]">
-              {!cols[c.key]?.length ? (
+            <DiscoveryRows key={JSON.stringify([mode,filters,sorts[c.key]])} ranked={cols[c.key]??[]} known={feed.markets}
+              reference={feed.reference} activity={activity} now={now} empty={
                 <p className="p-4 text-xs text-muted-foreground">
-                  {mode.active ? pulse.checked ? "No pairs with enough recent swaps here. All pairs shows the full list." : "Checking recent swaps…" : c.key === "new" ? "Waiting for the next launch…" : c.key === "final_stretch" ? "No curve is past the Final Stretch threshold yet. Curve progress updates only for markets with live swaps." : "No verified migrations observed since the service started."}
+                  {mode.active ? pulse.checked ? "No active pairs confirmed in this scan. Try All pairs." : pulse.unavailable ? "Some activity is unavailable. Try All pairs." : "Checking recent swaps…" : c.key === "new" ? "Waiting for the next launch…" : c.key === "final_stretch" ? "No curve is past the Final Stretch threshold yet. Curve progress updates only for markets with live swaps." : "No verified migrations observed since the service started."}
                 </p>
-              ) : (
-                cols[c.key]!.map((m) => <MarketRow key={m.id} m={m} reference={feed.reference} now={now} activity={activity.get(m.id)} />)
-              )}
-            </div>
+              } />
           </section>
         ))}
       </div>
