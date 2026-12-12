@@ -6,17 +6,11 @@ import { useFeed } from "@/lib/feed/client";
 import { StatusDot } from "@/components/terminal/bits";
 import { fmtAge } from "@/lib/format";
 
+import { searchHead } from "@/lib/seo";
+import { GuideBreadcrumbs, GuideLinks } from "@/components/seo/GuidePage";
+
 export const Route = createFileRoute("/status")({
-  head: () => ({
-    meta: [
-      { title: "Coverage & feed status — bondfire" },
-      { name: "description", content: "Which Solana launchpads and pools are live, and the health of the market data feed." },
-      { property: "og:title", content: "Market coverage — bondfire" },
-      { property: "og:description", content: "Supported markets and the status of market data." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
-    ],
-  }),
+  head: () => searchHead("/status"),
   component: Status,
 });
 
@@ -34,8 +28,9 @@ function Status() {
   return (
     <div className="scroll-thin h-full overflow-y-auto p-3">
       <div className="mx-auto max-w-4xl space-y-3">
+        <GuideBreadcrumbs path="/status" />
         <div className="panel p-4">
-          <div className="mb-2 flex items-center gap-3"><h1 className="text-sm font-semibold">Feed status</h1><StatusDot status={feed.status} lastAt={feed.lastMessageAt} kind={feed.setupKind} /></div>
+          <div className="mb-2 flex items-center gap-3"><h1 className="text-sm font-semibold">Solana market coverage and feed status</h1><StatusDot status={feed.status} lastAt={feed.lastMessageAt} kind={feed.setupKind} /></div>
           {!hb ? (
             <p className="text-sm text-muted-foreground">
               {feed.setupKind === "waking" || feed.status === "checking" ? "Loading market data…" : "Market data is currently unavailable."}
@@ -56,9 +51,10 @@ function Status() {
         <div className="panel p-4">
           <h2 className="mb-2 text-sm font-semibold">Coverage</h2>
           <p className="text-xs text-muted-foreground">
-            Discover shows tracked Solana launches and migrated pools. Chart history and virtual order availability can vary by market.
+            Discover shows tracked Solana launches and migrated pools. Chart history and virtual order availability can vary by market. A missing candle may mean there were no trades in that interval or that history is unavailable. Paper orders require a fresh quote.
           </p>
         </div>
+        <GuideLinks />
       </div>
     </div>
   );

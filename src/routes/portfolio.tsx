@@ -17,17 +17,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 
+import { utilityHead } from "@/lib/seo";
+
 export const Route = createFileRoute("/portfolio")({
-  head: () => ({
-    meta: [
-      { title: "Portfolio — bondfire paper trading" },
-      { name: "description", content: "Your virtual cash, open paper positions, P&L, fills and order history." },
-      { property: "og:title", content: "Paper portfolio — bondfire" },
-      { property: "og:description", content: "Track virtual cash, positions and P&L from simulated meme-coin trades." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
-    ],
-  }),
+  head: () => utilityHead("/portfolio"),
   component: Portfolio,
 });
 

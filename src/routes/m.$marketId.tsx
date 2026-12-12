@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, notFound } from "@tanstack/react-router";
 import { ArrowRight } from "lucide-react";
 import { useFeed } from "@/lib/feed/client";
 import { quoteUsd } from "@/lib/feed/types";
@@ -17,17 +17,11 @@ import type { PracticeQuote } from "@/lib/practice/ledger";
 import { marketPracticeQuote, usePairQuote } from "@/lib/practice/pair-quote";
 import { cn } from "@/lib/utils";
 
+import { hasMarketNamespace, marketHead } from "@/lib/seo";
+
 export const Route = createFileRoute("/m/$marketId")({
-  head: () => ({
-    meta: [
-      { title: "Token terminal — bondfire" },
-      { name: "description", content: "Live chart, swap tape and paper order ticket for a Solana meme-coin market." },
-      { property: "og:title", content: "Token terminal — bondfire" },
-      { property: "og:description", content: "Live candles from real swaps and a paper order ticket." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
-    ],
-  }),
+  loader: ({ params }) => { if (!hasMarketNamespace(params.marketId)) throw notFound(); return null; },
+  head: ({ params }) => marketHead(params.marketId),
   component: Terminal,
 });
 

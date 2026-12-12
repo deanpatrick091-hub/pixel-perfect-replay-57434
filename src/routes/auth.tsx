@@ -6,17 +6,10 @@ import { lovable } from "@/integrations/lovable/index";
 import { Button } from "@/components/ui/button";
 import { PaperBadge } from "@/components/terminal/bits";
 
+import { utilityHead } from "@/lib/seo";
+
 export const Route = createFileRoute("/auth")({
-  head: () => ({
-    meta: [
-      { title: "Sign in — bondfire paper trading" },
-      { name: "description", content: "Sign in to get $10,000 in virtual cash for paper trading Solana meme coins." },
-      { property: "og:title", content: "Sign in — bondfire" },
-      { property: "og:description", content: "Practise meme-coin trading with virtual cash on real markets." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
-    ],
-  }),
+  head: () => utilityHead("/auth"),
   component: AuthPage,
 });
 
@@ -64,8 +57,8 @@ function AuthPage() {
           Continue with Google
         </button>
         <form onSubmit={submit} className="flex flex-col gap-2">
-          <input className={field} type="email" required placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
-          <input className={field} type="password" required minLength={6} placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={mode === "in" ? "current-password" : "new-password"} />
+          <input className={field} type="email" required aria-label="Email address" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+          <input className={field} type="password" required minLength={6} aria-label="Password" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={mode === "in" ? "current-password" : "new-password"} />
           <Button type="submit" disabled={busy}>{mode === "in" ? "Sign in" : "Create account"}</Button>
         </form>
         <button className="mt-3 text-xs text-muted-foreground underline" onClick={() => setMode(mode === "in" ? "up" : "in")}>
