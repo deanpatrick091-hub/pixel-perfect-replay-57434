@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useHydrated } from "@tanstack/react-router";
 import { SlidersHorizontal } from "lucide-react";
 import { useFeed } from "@/lib/feed/client";
 import { createDiscoveryPreview, DISCOVERY_CACHE_KEY, readDiscoveryPreview, type Preview } from "@/lib/feed/discovery-preview";
@@ -12,18 +12,12 @@ import { MarketSearch } from "@/components/terminal/MarketSearch";
 import { DiscoveryRows } from "@/components/terminal/DiscoveryRows";
 import { cn } from "@/lib/utils";
 
+import { searchHead } from "@/lib/seo";
+import { GuideLinks } from "@/components/seo/GuidePage";
+
 export const Route = createFileRoute("/")({
-  head: () => ({
-    meta: [
-      { title: "Discover — bondfire paper trading terminal" },
-      { name: "description", content: "Watch new Solana meme-coin launches stream in live and practise trading them with virtual cash." },
-      { property: "og:title", content: "bondfire — live meme-coin discovery, paper trades" },
-      { property: "og:description", content: "Real launches, real swaps, simulated trades. Practise with $10,000 in virtual cash." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary_large_image" },
-    ],
-  }),
-  component: Discover,
+  head: () => searchHead("/"),
+  component: DiscoverPage,
 });
 
 type Sort = "activity" | "newest" | "mcap" | "volume" | "progress";
@@ -45,8 +39,22 @@ function usePersisted<T>(key: string, init: T) {
   return [v, set] as const;
 }
 
+function DiscoverPage() {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="shrink-0 space-y-1 border-b border-border bg-surface/40 px-3 py-2">
+        <h1 className="text-sm font-semibold sm:text-base">Solana meme coin paper trading</h1>
+        <p className="text-xs text-muted-foreground">Practise on real markets with $10,000 in virtual cash. No wallet or deposit.</p>
+        <GuideLinks />
+      </header>
+      <div className="min-h-0 flex-1"><Discover /></div>
+    </div>
+  );
+}
+
 function Discover() {
   const feed = useFeed("discovery");
+  const hydrated = useHydrated();
   const [filters, setFilters] = usePersisted<Filters>("bf.discover.filters", DEFAULT_FILTERS);
   const [mode, setMode] = usePersisted<{ active: boolean }>("bf.discover.activity.v1", { active: true });
   const [sorts, setSorts] = usePersisted<Record<string, Sort>>("bf.discover.sorts.v2", { new: "activity", final_stretch: "activity", migrated: "activity" });
@@ -98,8 +106,10 @@ function Discover() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, feed.version, activity, mode.active, filters, sorts, Math.floor(now / 5000)]);
 
+  if (!hydrated) return <SetupState />;
+
   if (preview) return <div className="space-y-3 p-3">
-    <h1 className="text-sm font-semibold">Recently seen markets</h1>
+    <h2 className="text-sm font-semibold">Recently seen markets</h2>
     <p className="text-xs text-muted-foreground">Saved market names only. Live prices and activity are still loading.</p>
     <div className="flex flex-wrap gap-2" aria-label="Market list preview">
       {preview.rows.map(p=><Link key={p.id} to="/m/$marketId" params={{marketId:p.id}}
@@ -111,7 +121,7 @@ function Discover() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
-        <h1 className="text-sm font-semibold">Pulse</h1>
+        <h2 className="text-sm font-semibold">Pulse</h2>
         <div role="group" aria-label="Market activity filter" className="flex items-center gap-0.5 rounded bg-surface-2 p-0.5">
           <button type="button" onClick={() => setMode({ active: true })} aria-pressed={mode.active}
             className={cn("rounded px-2 py-1 text-xs", mode.active ? "bg-background text-foreground" : "text-muted-foreground")}>Active now</button>

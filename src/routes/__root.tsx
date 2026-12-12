@@ -78,29 +78,25 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: () => ({
-    // Replace these placeholders with the app's name and description when first building the app.
-    // Each content route, / included, must still set its own head(). Never add og:image or
-    // twitter:image here: every page without its own would inherit the root's preview image.
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "bondfire — meme-coin paper trading" },
+      { title: "Bondfire | Solana paper trading" },
       { name: "description", content: "Live Solana meme-coin markets with simulated trades and virtual cash." },
-      { property: "og:title", content: "bondfire — meme-coin paper trading" },
+      { property: "og:title", content: "Bondfire | Solana paper trading" },
       { property: "og:description", content: "Live Solana meme-coin markets with simulated trades and virtual cash." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:site", content: "@Lovable" },
     ],
     links: [
       {
         rel: "stylesheet",
         href: appCss,
       },
-      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" },
+      { rel: "icon", href: "/seo/bondfire-icon.svg", type: "image/svg+xml" },
+      { rel: "apple-touch-icon", href: "/seo/bondfire-touch.png", sizes: "180x180" },
+      { rel: "preload", as: "font", type: "font/woff2", href: "/fonts/space-grotesk-latin.woff2", crossOrigin: "anonymous" },
+      { rel: "stylesheet", href: "/fonts/terminal-fonts.css" },
     ],
   }),
   shellComponent: RootShell,

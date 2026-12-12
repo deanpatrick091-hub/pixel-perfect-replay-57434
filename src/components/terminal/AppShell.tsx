@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useHydrated } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -48,21 +48,21 @@ const NAV = [
 
 export function AppShell({ children }: { children: ReactNode }) {
   const feed = useFeed();
-  const navigate = useNavigate();
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex h-11 shrink-0 items-center gap-4 border-b border-border bg-sidebar px-3">
-        <button onClick={() => navigate({ to: "/" })} className="flex items-center gap-1.5 font-semibold tracking-tight">
+      <a href="#bondfire-main" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-background focus:px-4 focus:py-3 focus:text-foreground">Skip to main content</a>
+      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border bg-sidebar px-2 sm:gap-4 sm:px-3">
+        <Link to="/" aria-label="Bondfire Discover" className="flex items-center gap-1.5 font-semibold tracking-tight">
           <span className="grid h-5 w-5 place-items-center rounded-sm bg-primary text-[11px] font-bold text-primary-foreground">B</span>
           <span className="hidden sm:inline">bondfire</span>
-        </button>
-        <nav className="flex items-center gap-1">
+        </Link>
+        <nav aria-label="Main navigation" className="flex items-center gap-1">
           {NAV.map((n) => (
             <Link
               key={n.to}
               to={n.to}
               activeOptions={{ exact: n.to === "/" }}
-              className="rounded px-2 py-1 text-xs text-muted-foreground hover:text-foreground data-[status=active]:bg-surface-2 data-[status=active]:text-foreground"
+              className="inline-flex h-11 items-center whitespace-nowrap rounded px-1 text-xs text-muted-foreground hover:text-foreground sm:h-auto sm:px-2 sm:py-1 data-[status=active]:bg-surface-2 data-[status=active]:text-foreground"
             >
               {n.label}
             </Link>
@@ -73,14 +73,17 @@ export function AppShell({ children }: { children: ReactNode }) {
           <BalanceChip />
         </div>
       </header>
-      <main className="min-h-0 flex-1">{children}</main>
+      <main id="bondfire-main" tabIndex={-1} className="min-h-0 flex-1">{children}</main>
     </div>
   );
 }
 
 export function SetupState() {
   const feed = useFeed();
-  const checking = feed.status === "checking";
+  // The shared feed can finish checking before this route hydrates. Match
+  // the server's setup text until this view has attached to the document.
+  const hydrated = useHydrated();
+  const checking = !hydrated || feed.status === "checking";
   const loading = checking || feed.setupKind === "waking";
   const title = loading ? "Loading markets…" : "Market data unavailable";
   return (

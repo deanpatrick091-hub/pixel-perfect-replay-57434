@@ -52,6 +52,11 @@ export default {
     try {
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
+      if (response.status === 404 && response.headers.get("content-type")?.includes("text/html")) {
+        const headers = new Headers(response.headers);
+        headers.set("X-Robots-Tag", "noindex");
+        return new Response(response.body, { status: 404, headers });
+      }
       return await normalizeCatastrophicSsrResponse(response);
     } catch (error) {
       console.error(error);
