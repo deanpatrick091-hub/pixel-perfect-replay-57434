@@ -40,6 +40,7 @@ describe("Bondfire chart stickers", () => {
       { slot: 60, price: 1.9, high: 2, side: "sell" },
       { slot: 61, price: 1.6, high: 3, side: "sell" },
     ]);
+    expect(sticker.paneViews()[0]!.zOrder()).toBe("top");
     sticker.paneViews()[0]!.renderer().draw({
       useMediaCoordinateSpace(draw: (space: unknown) => void) {
         draw({ context: ctx, mediaSize: { width: 250, height: 150 } });

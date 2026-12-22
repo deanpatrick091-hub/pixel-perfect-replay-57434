@@ -1,3 +1,4 @@
+import type { IPrimitivePaneView } from "lightweight-charts";
 import type { Candle } from "@/lib/feed/types";
 import type { PracticeFill } from "@/lib/practice/ledger";
 
@@ -45,7 +46,8 @@ export function createPracticePrimitive(up: string, down: string) {
             ctx.save();
             ctx.translate(x, top + i * 18);
             ctx.beginPath();
-            ctx.roundRect(-width / 2, -8, width, 16, 3);
+            if (typeof ctx.roundRect === "function") ctx.roundRect(-width / 2, -8, width, 16, 3);
+            else ctx.rect(-width / 2, -8, width, 16);
             ctx.fillStyle = side === "buy" ? up : down;
             ctx.fill();
             ctx.strokeStyle = "#101316";
@@ -63,10 +65,11 @@ export function createPracticePrimitive(up: string, down: string) {
       });
     },
   };
+  const pane = { zOrder: () => "top" as const, renderer: () => renderer } satisfies IPrimitivePaneView;
   return {
     attached(p: any) { chart = p.chart; series = p.series; update = p.requestUpdate; },
     detached() { chart = undefined; series = undefined; update = undefined; },
-    paneViews: () => [{ zOrder: "top" as const, renderer: () => renderer }],
+    paneViews: () => [pane],
     setRows(next: Mark[]) { rows = next; update?.(); },
   };
 }
