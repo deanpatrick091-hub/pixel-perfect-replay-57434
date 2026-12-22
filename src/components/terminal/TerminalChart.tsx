@@ -34,10 +34,10 @@ function DexFrame({ src }: { src: string }) {
   </div>;
 }
 
-export function TerminalChart({ marketId, native, fills, showNative = 0 }: {
+export function TerminalChart({ marketId, native, showNative = 0 }: {
   marketId: string;
   /** Native view is isolated from the external embed and remains chart-only. */
-  native: ReactNode; fills?: ReactNode; showNative?: number;
+  native: ReactNode; showNative?: number;
 }) {
   const dex = dexChartUrl(marketId);
   const [mode, setMode] = useState<"dex" | "native">("dex");
@@ -63,6 +63,5 @@ export function TerminalChart({ marketId, native, fills, showNative = 0 }: {
     </div>
     {mode === "dex" && <DexFrame src={dex.embed} />}
     {nativeOpened && <div hidden={mode !== "native"} className="min-h-0 flex-1">{native}</div>}
-    {fills}
   </section>;
 }
