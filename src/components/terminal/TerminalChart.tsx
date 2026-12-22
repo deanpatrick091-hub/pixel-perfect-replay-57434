@@ -12,7 +12,7 @@ export function dexChartUrl(marketId: string) {
   const query = new URLSearchParams({
     embed: "1", loadChartSettings: "0", trades: "0", tabs: "0", info: "0",
     chartLeftToolbar: "0", chartDefaultOnMobile: "1", chartTheme: "dark",
-    theme: "dark", chartStyle: "0", chartType: "usd", interval: "1S",
+    theme: "dark", chartStyle: "0", chartType: "marketCap", interval: "1S",
   });
   return { pair, embed: `${pair}?${query}` };
 }

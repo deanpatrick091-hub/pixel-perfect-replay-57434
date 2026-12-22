@@ -117,7 +117,7 @@ function Terminal() {
         ))}
       </div>}
 
-      <div className={cn("grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)]", m && "lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[1fr_240px]")}>
+      <div className={cn("grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)]", m && "lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[1fr_120px]")}>
         <div className={cn("min-h-[320px] min-w-0 border-border lg:border-r lg:border-b", mobileTab !== "chart" && "hidden lg:block")}>
           <TerminalChart key={marketId} marketId={marketId} showNative={review?.marketId === marketId ? review.seq : 0}
             fills={<PracticeFillRail key={review?.marketId === marketId ? review.seq : 0} fills={myFills} initiallyOpen={review?.marketId === marketId} />} native={
