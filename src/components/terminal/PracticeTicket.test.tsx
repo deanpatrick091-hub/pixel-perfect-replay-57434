@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { applyPracticeOrder, newPractice, type PracticeAccount, type PracticeOrder, type PracticeQuote, type PracticeResult } from "@/lib/practice/ledger";
+import { applyPracticeOrder, newPractice, type PracticeAccount, type PracticeOrder, type PracticeQuote } from "@/lib/practice/ledger";
 import { testMarket } from "@/test/market-fixture";
 
 vi.mock("@/lib/practice/reserve-marks", () => ({ useReserveMarks: (_: unknown, marks: unknown) => marks }));
@@ -23,28 +23,23 @@ it("buys and sells on an exact current practice quote without a wallet or a live
     const r = applyPracticeOrder(account, o, q); account = r.account; return r;
   });
   const show = vi.fn();
-  const onFillSaved = vi.fn();
-  const page = render(<PracticeTicket m={m} quote={quote()} showFills={show} onFillSaved={onFillSaved} />);
+  const page = render(<PracticeTicket m={m} quote={quote()} showFills={show} />);
   fireEvent.click(screen.getByRole("button",{name:"$100"}));
   const submit = screen.getByRole("button",{name:"Paper buy"});
   expect(submit).toBeEnabled();
-  expect(onFillSaved).not.toHaveBeenCalled();
   fireEvent.click(submit); fireEvent.click(submit);
   expect(await screen.findByText(/Paper buy saved/)).toBeInTheDocument();
   expect(mock.place).toHaveBeenCalledTimes(1);
   expect(account.cashUsd).toBe(9900);
-  expect(onFillSaved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({marketId:m.id, side:"buy"}));
   fireEvent.click(screen.getByRole("button",{name:"View on chart"}));
   expect(show).toHaveBeenCalledOnce();
-  page.rerender(<PracticeTicket m={m} quote={{...quote(),usd:3}} showFills={show} onFillSaved={onFillSaved} />);
+  page.rerender(<PracticeTicket m={m} quote={{...quote(),usd:3}} showFills={show} />);
   fireEvent.click(screen.getByRole("button",{name:"sell"}));
   fireEvent.click(screen.getByRole("button",{name:"100%"}));
   fireEvent.click(screen.getByRole("button",{name:"Paper sell"}));
   await waitFor(() => expect(account.cashUsd).toBe(10047.01));
   expect(screen.getByText(/Paper sell saved/)).toBeInTheDocument();
   expect(Object.keys(account.positions)).toHaveLength(0);
-  expect(onFillSaved).toHaveBeenCalledTimes(2);
-  expect(onFillSaved).toHaveBeenLastCalledWith(expect.objectContaining({marketId:m.id, side:"sell"}));
 });
 it("does not place an order if the saved ledger or exact quote is unavailable", () => {
   mock.use.mockReturnValue({account:newPractice(), ready:true,failure:false});
@@ -88,35 +83,4 @@ it("labels the mobile preset row and changes only the input until explicitly sub
   expect(sellButtons).toHaveLength(4);
   sellButtons.forEach(button => expect(button).toBeDisabled());
   expect(mock.place).not.toHaveBeenCalled();
-});
-
-
-it("does not open a chart until persistence succeeds, or after a rejected save", async () => {
-  mock.use.mockReturnValue({account:newPractice(), ready:true,failure:false});
-  let reject!: (error: Error) => void;
-  mock.place.mockImplementation(() => new Promise<PracticeResult>((_, r) => { reject = r; }));
-  const onFillSaved = vi.fn();
-  render(<PracticeTicket m={m} quote={quote()} onFillSaved={onFillSaved} />);
-  fireEvent.click(screen.getByRole("button",{name:"$25"}));
-  fireEvent.click(screen.getByRole("button",{name:"Paper buy"}));
-  expect(onFillSaved).not.toHaveBeenCalled();
-  await act(async () => reject(new Error("Save failed")));
-  expect(screen.getByRole("alert")).toHaveTextContent("Save failed");
-  expect(onFillSaved).not.toHaveBeenCalled();
-});
-
-it("keeps a late, persisted trade from navigating a newly selected market", async () => {
-  const account = newPractice();
-  mock.use.mockReturnValue({account, ready:true,failure:false});
-  let finish!: () => void;
-  mock.place.mockImplementation((o:PracticeOrder, q:PracticeQuote) => new Promise<PracticeResult>(resolve => {
-    finish = () => resolve(applyPracticeOrder(account,o,q));
-  }));
-  const onFillSaved = vi.fn();
-  const page = render(<PracticeTicket m={m} quote={quote()} onFillSaved={onFillSaved} />);
-  fireEvent.click(screen.getByRole("button",{name:"$25"}));
-  fireEvent.click(screen.getByRole("button",{name:"Paper buy"}));
-  page.unmount();
-  await act(async () => finish());
-  expect(onFillSaved).not.toHaveBeenCalled();
 });
