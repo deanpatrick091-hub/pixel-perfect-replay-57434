@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PracticeFill } from "@/lib/practice/ledger";
 import type { FeedStatus, MarketSummary } from "@/lib/feed/types";
 import { updateSavedChart } from "@/lib/chart/revisit";
 import { testMarket } from "@/test/market-fixture";
@@ -21,8 +22,8 @@ vi.mock("@/components/terminal/bits", () => ({
   CopyButton: () => null, Delta: () => null, ExplorerLink: () => null,
   FeedBadge: () => null, StatusDot: () => null, TokenAvatar: () => null,
 }));
-vi.mock("@/components/terminal/PracticeTicket", () => ({ PracticeTicket: ({ quote }: { quote: unknown }) => {
-  state.hasPracticeQuote = !!quote; return null;
+vi.mock("@/components/terminal/PracticeTicket", () => ({ PracticeTicket: ({ quote, onFillSaved }: { quote: unknown; onFillSaved?: (fill: PracticeFill) => void }) => {
+  state.hasPracticeQuote = !!quote; return <><button onClick={() => onFillSaved?.({ marketId: state.marketId } as PracticeFill)}>Save fill</button><button onClick={() => onFillSaved?.({ marketId: "other-market" } as PracticeFill)}>Other fill</button></>;
 } }));
 vi.mock("@/components/terminal/PriceChart", () => ({ PriceChart: () => {
   const [range, setRange] = useState(0);
@@ -61,6 +62,28 @@ describe("known market through outages", () => {
     fireEvent.click(screen.getByRole("tab", { name: "tape" }));
     expect(screen.getByRole("tab", { name: "tape" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("Live swaps")).toBeInTheDocument();
+  });
+
+  it("automatically shows the marker chart after an exact-market saved fill, without changing the default source", () => {
+    state.marketId = "solana:pool:Hx48NzUo263Cy9Kgeggg542vmsB2iogPTJwCq2t8iGuR";
+    state.markets.set(state.marketId, {...testMarket(),id:state.marketId});
+    const page = render(terminal());
+    expect(screen.getByTitle("DEX Screener chart for this exact market")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", {name:"trade"}));
+    fireEvent.click(screen.getByRole("button", {name:"Other fill"}));
+    expect(screen.getByRole("tab", {name:"trade"})).toHaveAttribute("aria-selected","true");
+    fireEvent.click(screen.getByRole("button", {name:"Save fill"}));
+    expect(screen.getByRole("tab", {name:"chart"})).toHaveAttribute("aria-selected","true");
+    expect(screen.getByRole("button", {name:"Native 1s"})).toHaveAttribute("aria-pressed","true");
+    expect(screen.queryByTitle("DEX Screener chart for this exact market")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"Chart"}));
+    expect(screen.getByTitle("DEX Screener chart for this exact market")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"Save fill"}));
+    expect(screen.getByRole("button", {name:"Native 1s"})).toHaveAttribute("aria-pressed","true");
+    state.marketId = "solana:pool:Gy9FthUtgENKupP3npxP3U1JRB9UfwnSZqRQMdcRphCS";
+    state.markets.set(state.marketId,{...testMarket(),id:state.marketId});
+    page.rerender(terminal());
+    expect(screen.getByTitle("DEX Screener chart for this exact market")).toBeInTheDocument();
   });
 
   it("keeps setup for unknown markets, without borrowing another market's chart", () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { MarketSummary } from "@/lib/feed/types";
 import { fmtPrice, fmtQty, fmtUsd } from "@/lib/format";
@@ -11,8 +11,8 @@ import { cn } from "@/lib/utils";
 import { fillPnlCard, openPnlCard, realisedPnlCard } from "@/lib/practice/pnl-card";
 import { PnlCardTrigger, usePnlCard } from "./PracticePnlCardTrigger";
 
-export function PracticeTicket({ m, quote, showFills, markets }: {
-  markets?: ReadonlyMap<string, MarketSummary>; m: MarketSummary; quote: PracticeQuote | null; showFills?: () => void;
+export function PracticeTicket({ m, quote, showFills, onFillSaved, markets }: {
+  markets?: ReadonlyMap<string, MarketSummary>; m: MarketSummary; quote: PracticeQuote | null; showFills?: () => void; onFillSaved?: (fill: PracticeFill) => void;
 }) {
   const { account, ready, failure } = usePractice();
   const pnlCard = usePnlCard();
@@ -24,6 +24,11 @@ export function PracticeTicket({ m, quote, showFills, markets }: {
   const [error, setError] = useState<string | null>(null);
   const [filled, setFilled] = useState<PracticeFill | null>(null);
   const inFlight = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const retry = useRef<{ key: string; order: PracticeOrder } | null>(null);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -63,11 +68,14 @@ export function PracticeTicket({ m, quote, showFills, markets }: {
     try {
       // Check again before opening a transaction, then recheck price/balance in the saved transaction.
       applyPracticeOrder(account, order, quote);
-      const { fill } = await placePractice(order, quote);
+      const { fill, duplicate } = await placePractice(order, quote);
+      // A saved order can finish after the user has navigated to another market.
+      if (!mounted.current) return;
       setFilled(fill);
       setAmount("");
       setAll(false);
       retry.current = null;
+      if (!duplicate) onFillSaved?.(fill);
     } catch (e) { setError(e instanceof Error ? e.message : "Couldn’t save this practice trade."); }
     finally { inFlight.current = false; setPending(false); }
   }
