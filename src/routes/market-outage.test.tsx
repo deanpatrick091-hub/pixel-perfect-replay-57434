@@ -53,6 +53,16 @@ describe("known market through outages", () => {
     }
   });
 
+  it("allocates half the old desktop height to swaps without removing mobile tabs", () => {
+    state.markets.set(state.marketId, testMarket());
+    const { container } = render(terminal());
+    expect(container.querySelector('[class*="lg:grid-rows-"]')).toHaveClass("lg:grid-rows-[1fr_120px]");
+    for (const name of ["chart", "tape", "trade"]) expect(screen.getByRole("tab", { name })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "tape" }));
+    expect(screen.getByRole("tab", { name: "tape" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("Live swaps")).toBeInTheDocument();
+  });
+
   it("keeps setup for unknown markets, without borrowing another market's chart", () => {
     state.markets.set("another-market", testMarket()); state.status = "setup";
     render(terminal());

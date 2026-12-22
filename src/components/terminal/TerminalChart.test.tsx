@@ -11,6 +11,8 @@ it("starts the official exact-pair chart without a worker response and has an in
   const src = frame.getAttribute("src");
   if (!src) throw new Error("Missing exact-pair embed URL");
   expect(new URL(src).searchParams.get("interval")).toBe("1S");
+  expect(new URL(src).searchParams.get("chartType")).toBe("marketCap");
+  expect(new URL(src).searchParams.get("loadChartSettings")).toBe("0");
   expect(new URL(src).searchParams.get("chartDefaultOnMobile")).toBe("1");
   expect(screen.getByText("Opening market chart…")).toBeInTheDocument();
   expect(screen.queryByText("Verified native chart")).toBeNull();
