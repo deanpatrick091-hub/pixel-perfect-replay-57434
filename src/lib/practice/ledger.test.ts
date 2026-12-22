@@ -45,7 +45,7 @@ describe("browser-local practice ledger", () => {
     const slot = Math.floor(now/1000);
     const a = [candle(slot)];
     const before = structuredClone(a);
-    expect(practiceMarks([b.fill],a,id,1)).toEqual([{slot,price:0.02,side:"buy"}]);
+    expect(practiceMarks([b.fill],a,id,1)).toEqual([{slot,price:0.02,high:0.02,side:"buy"}]);
     expect(practiceMarks([b.fill],[candle(slot-1)],id,1)).toEqual([]);
     expect(practiceMarks([b.fill],a,id+"other",1)).toEqual([]);
     expect(a).toEqual(before);

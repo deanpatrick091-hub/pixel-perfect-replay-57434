@@ -39,3 +39,13 @@ it("clears its opening message even when an eager frame loads before hydration",
   expect(screen.queryByText("Opening market chart…")).toBeNull();
   expect(screen.getByRole("button", { name: "Native 1s" })).toBeVisible();
 });
+it("opens the native chart for an explicit fill review without a separate fill strip", () => {
+  const page = render(<TerminalChart marketId={id} native={<p>Verified native chart and markers</p>} />);
+  expect(screen.getByTitle("DEX Screener chart for this exact market")).toBeVisible();
+  page.rerender(<TerminalChart marketId={id} native={<p>Verified native chart and markers</p>} showNative={1} />);
+  expect(screen.getByText("Verified native chart and markers")).toBeVisible();
+  expect(screen.queryByTitle("DEX Screener chart for this exact market")).toBeNull();
+  expect(screen.queryByText(/My paper fills/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Chart" }));
+  expect(screen.getByTitle("DEX Screener chart for this exact market")).toBeVisible();
+});

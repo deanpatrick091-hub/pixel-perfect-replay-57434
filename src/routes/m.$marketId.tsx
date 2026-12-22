@@ -11,7 +11,6 @@ import { DexMarketStats } from "@/components/terminal/DexMarketStats";
 import { PriceChart } from "@/components/terminal/PriceChart";
 import { dexChartUrl, TerminalChart } from "@/components/terminal/TerminalChart";
 import { PracticeTicket } from "@/components/terminal/PracticeTicket";
-import { PracticeFillRail } from "@/components/terminal/PracticeFillRail";
 import { usePractice } from "@/lib/practice/store";
 import type { PracticeQuote } from "@/lib/practice/ledger";
 import { marketPracticeQuote, usePairQuote } from "@/lib/practice/pair-quote";
@@ -120,7 +119,7 @@ function Terminal() {
       <div className={cn("grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)]", m && "lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[1fr_120px]")}>
         <div className={cn("min-h-[320px] min-w-0 border-border lg:border-r lg:border-b", mobileTab !== "chart" && "hidden lg:block")}>
           <TerminalChart key={marketId} marketId={marketId} showNative={review?.marketId === marketId ? review.seq : 0}
-            fills={<PracticeFillRail key={review?.marketId === marketId ? review.seq : 0} fills={myFills} initiallyOpen={review?.marketId === marketId} />} native={
+            native={
             <PriceChart saved={exactSaved} marketId={marketId} quoteCcy={m?.quoteCcy ?? "SOL"} tick={tape[0]?.receivedAt ?? 0}
               liveTrades={m?.tradeFeed === "live"} historyEnabled={Boolean(workerUrl)} defaultTimeframe="1s" paperFills={myFills} />
           } />
