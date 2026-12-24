@@ -4,6 +4,7 @@ import http from "node:http";
 import { gzip } from "node:zlib";
 import { WebSocketServer, WebSocket } from "ws";
 import { INTERVALS } from "../../src/lib/market/candles.ts";
+import { ACCESS_PROTOCOL, bearerToken, socketToken, verifyMemberAccess, memberGateRequired } from "./memberAccess.ts";
 import { config } from "./config.ts";
 import { readDexMarketStats } from "./dexMarketStats.ts";
 import { solUsd, solUsdFresh } from "./solusd.ts";
@@ -36,14 +37,20 @@ export function reference() {
   return { "SOL/USD": { price: solUsd.price, updatedAt: solUsd.updatedAt || null, source: solUsd.source, fresh: solUsdFresh() } };
 }
 
-type Client = { ws: WebSocket; topics: Set<string>; pending: Map<string, unknown>; trades: unknown[]; charts: Set<string> };
+type Client = { ws: WebSocket; subject: string | null; accessExpiresAt: number; topics: Set<string>; pending: Map<string, unknown>; trades: unknown[]; charts: Set<string> };
 
 export function startServer(store: Store, statusFn: () => Record<string, unknown>, onViewing: (ids: Set<string>) => void) {
+  // Set exactly once during process startup. Staging compatibility must be explicit and have a configured signing key.
+  const signingKey = process.env.MARKET_ACCESS_TOKEN_SECRET;
+  const memberOnly = memberGateRequired(process.env.MARKET_ACCESS_MODE, signingKey);
+  const originAllowed = (origin: string) => config.allowedOrigins.includes(origin) || (!memberOnly && config.allowedOrigins.includes("*"));
   const cors = (req: http.IncomingMessage, res: http.ServerResponse) => {
     const origin = req.headers.origin;
-    if (origin && (config.allowedOrigins.includes(origin) || config.allowedOrigins.includes("*"))) {
+    if (origin && originAllowed(origin)) {
       res.setHeader("access-control-allow-origin", origin);
       res.setHeader("vary", "origin");
+      res.setHeader("access-control-allow-headers", "Authorization");
+      res.setHeader("access-control-allow-methods", "GET, OPTIONS");
     }
   };
   const json = (req: http.IncomingMessage, res: http.ServerResponse, code: number, body: unknown) => {
@@ -52,7 +59,10 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
     res.end(JSON.stringify(body));
   };
 
-  const archivedMarkets = createOnDemandChartMarkets({ configuration: process.env.PUBLIC_MARKET_CATALOG });
+  const archivedMarkets = createOnDemandChartMarkets({
+    configuration: memberOnly ? undefined : process.env.PUBLIC_MARKET_CATALOG,
+    privateCatalog: memberOnly ? { url: config.ingestUrl, secret: config.ingestSecret } : undefined,
+  });
   const canonicalCharts = createCanonicalChartLookup({
     enabled: process.env.ENABLE_CANONICAL_CHART_LOOKUP === "true",
     cooling: rpcCoolingDown, indexPair: pair, rpc,
@@ -66,6 +76,14 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
     const u = new URL(req.url ?? "/", "http://x");
     const p = u.pathname;
     if (p === "/health") return json(req, res, 200, { ok: true, t: Date.now() });
+    if (req.method === "OPTIONS") {
+      const origin = req.headers.origin;
+      if (!origin || !originAllowed(origin))
+        return json(req, res, 403, { error: "origin not allowed" });
+      cors(req, res); res.writeHead(204); res.end(); return;
+    }
+    if (memberOnly && !verifyMemberAccess(bearerToken(req.headers.authorization), signingKey))
+      return json(req, res, 401, { error: "membership required" });
     if (p === "/status") return json(req, res, 200, { ...statusFn(), indexedMinutes: indexed.stats, canonicalChartLookup: canonicalCharts.stats });
     if (p === "/api/snapshot") {
       const list = [...store.markets.values()].sort((a, b) => b.launchedAt - a.launchedAt).slice(0, 600).map((m) => summary(store, m));
@@ -155,7 +173,8 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
     json(req, res, 404, { error: "not found" });
   });
 
-  const wss = new WebSocketServer({ server, path: "/ws", maxPayload: MAX_WS_MESSAGE_BYTES });
+  const wss = new WebSocketServer({ server, path: "/ws", maxPayload: MAX_WS_MESSAGE_BYTES,
+    handleProtocols: protocols => protocols.has(ACCESS_PROTOCOL) ? ACCESS_PROTOCOL : false });
   const clients = new Set<Client>();
   const viewing = () => {
     const s = new Set<string>();
@@ -165,23 +184,33 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
 
   wss.on("connection", (ws, req) => {
     const origin = req.headers.origin;
-    if (origin && config.allowedOrigins.length && !config.allowedOrigins.includes(origin) && !config.allowedOrigins.includes("*")) {
+    if (origin && !originAllowed(origin)) {
       ws.close(1008, "origin not allowed");
       return;
     }
-    const c: Client = { ws, topics: new Set(), pending: new Map(), trades: [], charts: new Set() };
+    const access = verifyMemberAccess(socketToken(req.headers["sec-websocket-protocol"]), signingKey);
+    if (!access && memberOnly) { ws.close(1008, "membership required"); return; }
+    const c: Client = { ws, subject: access?.sub ?? null, accessExpiresAt: access ? access.exp * 1000 : Infinity, topics: new Set(), pending: new Map(), trades: [], charts: new Set() };
     clients.add(c);
     ws.send(JSON.stringify({ type: "hello", seq: store.seq, reference: reference() }));
     ws.on("error", () => { /* Transport closes oversized or broken connections. */ });
     ws.on("message", (raw) => {
       let msg: unknown;
       try { msg = JSON.parse(raw.toString()); } catch { return; }
+      if (msg && typeof msg === "object" && "op" in msg && msg.op === "auth") {
+        const next = verifyMemberAccess("token" in msg ? msg.token : undefined, signingKey);
+        if (!next || (c.subject !== null && next.sub !== c.subject) || Date.now() >= c.accessExpiresAt) {
+          ws.close(1008, "membership required"); return;
+        }
+        c.subject = next.sub; c.accessExpiresAt = next.exp * 1000; return;
+      }
+      if (Date.now() >= c.accessExpiresAt) { ws.close(1008, "membership required"); return; }
       if (applySubscriptionMessage(c.topics, msg)) viewing();
     });
     ws.on("close", () => { clients.delete(c); viewing(); });
   });
 
-  store.on("event", (e: { seq: number; type: string; marketId: string; data: any }) => {
+  const onEvent = (e: { seq: number; type: string; marketId: string; data: any }) => {
     const m = store.markets.get(e.marketId);
     if (!m) return;
     for (const c of clients) {
@@ -192,14 +221,16 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
         if (e.type === "migration") c.trades.push({ migration: e.data });
       }
     }
-  });
+  };
+  store.on("event", onEvent);
 
   // Read-only chart nudge: viewers refetch history for their timeframe (never touches quotes/execution).
-  onHistoryChange((id) => { for (const c of clients) if (c.topics.has(`market:${id}`)) c.charts.add(id); });
+  const removeHistoryListener = onHistoryChange((id) => { for (const c of clients) if (c.topics.has(`market:${id}`)) c.charts.add(id); });
 
   // Batched fan-out keeps busy feeds cheap for browsers.
-  setInterval(() => {
+  const batchTimer = setInterval(() => {
     for (const c of clients) {
+      if (Date.now() >= c.accessExpiresAt) { c.ws.close(1008, "membership expired"); continue; }
       if (c.ws.readyState !== WebSocket.OPEN || (!c.pending.size && !c.trades.length && !c.charts.size)) continue;
       c.ws.send(JSON.stringify({ type: "batch", seq: store.seq, markets: [...c.pending.values()], trades: c.trades, charts: [...c.charts] }));
       c.pending.clear();
@@ -207,10 +238,10 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       c.charts.clear();
     }
   }, 300).unref();
-  setInterval(() => {
-    for (const c of clients) if (c.ws.readyState === WebSocket.OPEN) c.ws.send(JSON.stringify({ type: "ref", seq: store.seq, reference: reference(), status: statusFn().feed }));
+  const refTimer = setInterval(() => {
+    for (const c of clients) if (c.ws.readyState === WebSocket.OPEN && Date.now() < c.accessExpiresAt) c.ws.send(JSON.stringify({ type: "ref", seq: store.seq, reference: reference(), status: statusFn().feed }));
   }, 5000).unref();
 
   server.listen(config.port, () => console.log(`worker listening on :${config.port}`));
-  return { clientCount: () => clients.size };
+  return { clientCount: () => clients.size, server, close: () => { clearInterval(batchTimer); clearInterval(refTimer); removeHistoryListener(); store.off("event", onEvent); for (const c of clients) c.ws.terminate(); wss.close(); server.close(); } };
 }
