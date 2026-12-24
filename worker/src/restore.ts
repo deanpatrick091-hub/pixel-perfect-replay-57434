@@ -62,8 +62,21 @@ export function parsePublicMarketCatalog(raw: string | undefined): { url: URL; p
 
 /** Old chart identities come from the existing public, RLS-protected Solana market catalogue.
  * This path cannot use admin credentials and does not hydrate executable prices or reserves. */
-export function createOnDemandChartMarkets(o: { configuration: string | undefined; fetch?: typeof fetch; now?: () => number }) {
+export function createOnDemandChartMarkets(o: { configuration: string | undefined; privateCatalog?: { url: string | null; secret: string | null }; fetch?: typeof fetch; now?: () => number }) {
   const config = parsePublicMarketCatalog(o.configuration);
+  // No service-role credential on the worker. The already-authorized ingest endpoint can return one
+  // exact chart identity after database public catalogue access is removed. Never send a secret to
+  // another host or follow redirects; the endpoint is a static server-side setting.
+  const privatePath = (() => {
+    const c = o.privateCatalog;
+    if (!c?.url || !c.secret || c.secret.length < 24) return null;
+    try {
+      const url = new URL(c.url);
+      if (url.protocol !== "https:" || url.pathname !== "/api/public/worker-ingest" || url.username || url.password || url.search || url.hash) return null;
+      return { url, secret: c.secret };
+    } catch { return null; }
+  })();
+  const enabled = o.privateCatalog ? !!privatePath : !!config;
   const transport = o.fetch ?? fetch, now = o.now ?? Date.now;
   const cache = new Map<string, { value: Market | null; until: number }>();
   const inflight = new Map<string, Promise<Market | null>>();
@@ -75,18 +88,20 @@ export function createOnDemandChartMarkets(o: { configuration: string | undefine
     return value;
   }
   async function fetchOne(id: string) {
-    if (!config) return null;
+    if (!enabled) return null;
     try {
-      const url = new URL("/rest/v1/markets", config.url);
-      url.search = new URLSearchParams({ id: `eq.${id}`, chain: "eq.solana", select: columns, limit: "1" }).toString();
+      const url = privatePath ? new URL(privatePath.url) : new URL("/rest/v1/markets", config!.url);
+      url.search = new URLSearchParams(privatePath ? { market: id } : { id: `eq.${id}`, chain: "eq.solana", select: columns, limit: "1" }).toString();
+      const headers: Record<string, string> = privatePath ? { authorization: `Bearer ${privatePath.secret}`, accept: "application/json" } : { apikey: config!.publicKey, accept: "application/json" };
       const resp = await transport(url, { method: "GET", cache: "no-store", redirect: "error",
-        headers: { apikey: config.publicKey, accept: "application/json" }, signal: AbortSignal.timeout(4_000) });
+        headers, signal: AbortSignal.timeout(4_000) });
       if (resp.status === 429 || resp.status === 403) {
         nextStart = Math.max(nextStart, now() + Math.max(60_000, parseRetryAfter(resp.headers.get("retry-after"), now()) ?? 0));
         return null;
       }
       if (!resp.ok) return null;
-      const body: unknown = await resp.json();
+      const raw: unknown = await resp.json();
+      const body = privatePath && raw && typeof raw === "object" && "markets" in raw ? raw.markets : raw;
       if (!Array.isArray(body) || body.length > 1) return null;
       if (!body.length) return save(id, null);
       const m = restoredMarket(body[0]);
@@ -96,7 +111,7 @@ export function createOnDemandChartMarkets(o: { configuration: string | undefine
     } catch { return null; }
   }
   async function get(id: string): Promise<Market | null> {
-    if (!config || !chartId.test(id)) return null;
+    if (!enabled || !chartId.test(id)) return null;
     const existing = cache.get(id);
     if (existing && now() < existing.until) return existing.value;
     const same = inflight.get(id);
@@ -111,5 +126,5 @@ export function createOnDemandChartMarkets(o: { configuration: string | undefine
     const c = cache.get(id);
     return c?.value === null && now() < c.until;
   };
-  return { get, enabled: !!config, definitelyMissing };
+  return { get, enabled, definitelyMissing };
 }

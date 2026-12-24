@@ -129,3 +129,24 @@ test("public catalogue honors Retry-After across all cold markets", async () => 
   assert.equal(await lookup.get(id), null);
   assert.equal(hits, 2);
 });
+
+test("member-only old chart lookup uses existing ingest secret for exact identity, never anon key or execution state", async () => {
+ const id=row().id; let hits=0; const secret="test-only-worker-ingest-secret-123";
+ const lookup=createOnDemandChartMarkets({ configuration:publicCatalog, privateCatalog:{url:"https://site.example/api/public/worker-ingest",secret}, fetch:async(u,init)=>{
+   hits++; const req=new Request(u,init); const url=new URL(req.url);
+   assert.equal(url.origin,"https://site.example"); assert.equal(url.pathname,"/api/public/worker-ingest"); assert.equal(url.searchParams.get("market"),id);
+   assert.equal(req.headers.get("authorization"),"Bearer "+secret); assert.equal(req.headers.get("apikey"),null); assert.equal(init?.redirect,"error");
+   return Response.json({markets:[row()]});
+ } });
+ assert.equal(await lookup.get("malformed"),null);
+ const result=await lookup.get(id); assert.equal(hits,1); assert.equal(result?.id,id); assert.equal(result?.tradeFeed,"unavailable"); assert.equal(result?.priceQuote,null);
+});
+test("member-only catalogue refuses missing/malformed ingest configuration and never falls back to anon", async () => {
+ const id=row().id;
+ for(const url of [null,"http://site.example/api/public/worker-ingest","https://site.example/wrong","https://site.example/api/public/worker-ingest?x=1"]) {
+   const x=createOnDemandChartMarkets({configuration:publicCatalog,privateCatalog:{url,secret:"test-only-worker-ingest-secret-123"},fetch:async()=>{throw new Error("unexpected")}});
+   assert.equal(x.enabled,false);assert.equal(await x.get(id),null);
+ }
+ const x=createOnDemandChartMarkets({configuration:publicCatalog,privateCatalog:{url:"https://site.example/api/public/worker-ingest",secret:"test-only-worker-ingest-secret-123"},fetch:async()=>Response.json({markets:[row(),row()]})});
+ assert.equal(await x.get(id),null); assert.equal(x.definitelyMissing(id),false);
+});
