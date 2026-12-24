@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { preconnect } from "react-dom";
 import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -17,7 +18,7 @@ export function dexChartUrl(marketId: string) {
   return { pair, embed: `${pair}?${query}` };
 }
 
-function DexFrame({ src }: { src: string }) {
+function DexFrame({ src, hidden }: { src: string; hidden: boolean }) {
   const [opening, setOpening] = useState(true);
   useEffect(() => {
     // An eager iframe may finish before hydration attaches onLoad. The cross-origin
@@ -25,7 +26,7 @@ function DexFrame({ src }: { src: string }) {
     const timer = window.setTimeout(() => setOpening(false), 6_000);
     return () => window.clearTimeout(timer);
   }, []);
-  return <div className="relative min-h-0 flex-1 bg-background">
+  return <div hidden={hidden} className="relative min-h-0 flex-1 bg-background">
     {opening && <div role="status" className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-muted-foreground">
       Opening market chart…
     </div>}
@@ -48,6 +49,7 @@ export function TerminalChart({ marketId, native, showNative = 0 }: {
     setMode("native");
   }, [showNative]);
   if (!dex) return native;
+  preconnect("https://dexscreener.com");
   return <section aria-label="Market chart" className="flex h-full min-h-[320px] flex-col">
     <div className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-2 text-xs">
       <div className="flex min-w-0 items-center gap-1 py-0.5" role="group" aria-label="Chart source">
@@ -61,7 +63,9 @@ export function TerminalChart({ marketId, native, showNative = 0 }: {
         <span className="hidden sm:inline">Open pair</span><ExternalLink aria-hidden className="size-3.5" />
       </a>
     </div>
-    {mode === "dex" && <DexFrame src={dex.embed} />}
+    {/* Retain exactly one selected market frame while reviewing native fills. Returning
+        to the standard chart does not reload it or discard its provider-owned view. */}
+    <DexFrame key={dex.embed} src={dex.embed} hidden={mode !== "dex"} />
     {nativeOpened && <div hidden={mode !== "native"} className="min-h-0 flex-1">{native}</div>}
   </section>;
 }
