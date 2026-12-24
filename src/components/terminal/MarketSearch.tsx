@@ -30,7 +30,7 @@ export function MarketSearch({rows,worker}:{rows:MarketSummary[];worker:string|n
      onChange={e=>{setRemote(null);setInput(e.target.value);}}
      className="w-full rounded border border-border bg-surface px-2 py-1.5 text-foreground"/>
    {q.length>=2&&<div className="absolute inset-x-0 top-full z-30 mt-1 max-h-72 min-w-44 overflow-auto rounded border border-border bg-surface-2 shadow-xl" aria-label="Market search results">
-     {found.length?found.map(m=><Link key={m.id} to="/m/$marketId" params={{marketId:m.id}}
+     {found.length?found.map(m=><Link key={m.id} to="/m/$marketId" params={{marketId:m.id}} preload="intent"
        className="block border-b border-border p-2 hover:bg-accent focus-visible:bg-accent" onClick={()=>setInput("")}>
        <b className="block truncate">{m.symbol??m.name??shortAddr(m.address)}</b>
        <span>{m.venue} · {m.quoteCcy} · {shortAddr(m.address)}</span>

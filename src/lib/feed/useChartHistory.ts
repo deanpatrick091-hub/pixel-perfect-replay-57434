@@ -54,6 +54,8 @@ export type HistoryFetcher = (marketId: string, tf: string, signal: AbortSignal,
 export type NudgeSubscribe = (marketId: string, onNudge: () => void) => () => void;
 export const POLL_IDLE_MS = 15_000;
 export const POLL_BUSY_MS = 4_000;
+export const FIRST_PAINT_POLL_MS = 1_000; // short, bounded snapshot polling until first real candles
+export const FIRST_PAINT_POLLS = 3;
 export const MIN_GAP_MS = 300;          // nudges are coalesced to at most one fetch per this interval (polling stays 4s/15s)
 export const STUCK_MS = 20_000;         // an in-flight request older than this is aborted and retried
 export const WATCHDOG_MS = 5_000;
@@ -114,6 +116,9 @@ export function useChartHistory(marketId: string, tf: string, fetcher: HistoryFe
     setSnap((p) => (p.key === key ? p : initial(key, marketId, tf)));
     if (!active) return;
     let stopped = false, inflightAt = 0, again = false, retryNext = false, lastStart = -Infinity, errStreak = 0;
+    // Only the first empty loading window gets faster polls. No speculative markets and
+    // no acceleration after a cached/real chart, provider rate limit, or unavailable response.
+    let fastPolls = cachedSnapshot(marketId, tf)?.data.candles.length ? 0 : FIRST_PAINT_POLLS;
     let timer: ReturnType<typeof setTimeout> | undefined, timerAt = 0;
     let ctrl: AbortController | null = null;
     const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
@@ -144,7 +149,12 @@ export function useChartHistory(marketId: string, tf: string, fetcher: HistoryFe
         remember(key, merged.data, at, merged.latest);
         return { key, ...merged, netErr: false, fetchedAt: at, cached: accepted ? false : p.cached };
       });
-      schedule(again ? 0 : pollDelay(valid, errStreak));
+      if (valid?.candles.length || !valid || valid.state === "rate_limited" || valid.state === "unavailable") fastPolls = 0;
+      const firstPaintLoading = fastPolls > 0 && valid && !valid.candles.length &&
+        (valid.state === "loading" || (valid.state === "partial" && (valid.pendingTransactions ?? 0) > 0));
+      const delay = firstPaintLoading ? FIRST_PAINT_POLL_MS : pollDelay(valid, errStreak);
+      if (firstPaintLoading) fastPolls--;
+      schedule(again ? 0 : delay);
     };
     const wake = () => { if (!hidden()) schedule(0); else clearTimeout(timer); };
     const nudge = () => { if (!timer || timerAt - Date.now() > MIN_GAP_MS) schedule(0); };
@@ -158,7 +168,13 @@ export function useChartHistory(marketId: string, tf: string, fetcher: HistoryFe
       if (inflightAt && Date.now() - inflightAt >= STUCK_MS) schedule(0);
       else if (!inflightAt && (!timer || Date.now() - timerAt > WATCHDOG_MS)) schedule(0);
     }, WATCHDOG_MS);
-    retryRef.current = () => { retryNext = true; errStreak = 0; schedule(0); };
+    retryRef.current = () => {
+      retryNext = true; errStreak = 0;
+      // Retry means now, not after the old request's 15–20s deadline.
+      // Cancel only the obsolete request and keep the normal minimum start gap.
+      if (ctrl && !ctrl.signal.aborted) { const previous = ctrl; ctrl = null; inflightAt = 0; previous.abort(); }
+      schedule(0);
+    };
     schedule(0);
     return () => {
       stopped = true; clearTimeout(timer); clearInterval(dog); ctrl?.abort(); unsub?.();

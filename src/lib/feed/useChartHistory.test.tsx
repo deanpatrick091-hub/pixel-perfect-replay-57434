@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import { clearHistoryCache, mergeSnapshot, useChartHistory, POLL_IDLE_MS, POLL_BUSY_MS, MIN_GAP_MS, STUCK_MS, type HistoryFetcher, type NudgeSubscribe } from "./useChartHistory";
+import { clearHistoryCache, mergeSnapshot, useChartHistory, POLL_IDLE_MS, POLL_BUSY_MS, MIN_GAP_MS, STUCK_MS, FIRST_PAINT_POLL_MS, FIRST_PAINT_POLLS, type HistoryFetcher, type NudgeSubscribe } from "./useChartHistory";
 import type { ChartHistory } from "./types";
 
 const snap = (market: string, tf: string, swaps: number, state: ChartHistory["state"] = "ok"): ChartHistory => ({
@@ -150,6 +150,69 @@ describe("useChartHistory polling", () => {
     expect(fetcher.mock.calls.length).toBeGreaterThan(n);
     expect(result.current.netErr).toBe(false);
     expect(result.current.data?.swaps).toBe(3);
+  });
+
+  it("paints initial real candles as soon as the first short snapshot poll finds them", async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const candle = {t:60,o:1,h:1,l:1,c:1,v:1,buys:1,sells:0};
+    const fetcher = vi.fn<HistoryFetcher>(async (m, tf) => Date.now()-start < 900
+      ? snap(m,tf,0,"loading")
+      : { ...snap(m,tf,1), candles:[candle] });
+    const { result } = renderHook(() => useChartHistory("A","1m",fetcher,true));
+    await flush();
+    expect(result.current.data?.candles).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(FIRST_PAINT_POLL_MS); });
+    expect(Date.now()-start).toBe(1000);
+    expect(result.current.data?.candles).toEqual([candle]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(FIRST_PAINT_POLL_MS); });
+    expect(fetcher).toHaveBeenCalledTimes(2); // regular polling resumes after first genuine bar
+  });
+
+  it("bounds faster first-paint polls and never accelerates a rate-limit response", async () => {
+    vi.useFakeTimers();
+    let state: ChartHistory["state"] = "loading";
+    const fetcher = vi.fn<HistoryFetcher>(async (m,tf) => snap(m,tf,0,state));
+    renderHook(() => useChartHistory("A","1s",fetcher,true));
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(FIRST_PAINT_POLLS*FIRST_PAINT_POLL_MS); });
+    expect(fetcher).toHaveBeenCalledTimes(FIRST_PAINT_POLLS+1);
+    state = "rate_limited";
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_BUSY_MS); });
+    const n=fetcher.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(FIRST_PAINT_POLL_MS); });
+    expect(fetcher).toHaveBeenCalledTimes(n);
+  });
+
+  it.each(["rate_limited", "unavailable"] as const)("a cold %s response retains normal polling", async state => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn<HistoryFetcher>(async(m,tf)=>snap(m,tf,0,state));
+    renderHook(()=>useChartHistory("A","1s",fetcher,true));
+    await flush();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(FIRST_PAINT_POLL_MS);});
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(POLL_BUSY_MS-FIRST_PAINT_POLL_MS);});
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("manual retry cancels a stuck request immediately and drops its late response", async () => {
+    vi.useFakeTimers();
+    let late!: (value: ChartHistory) => void;
+    let aborted=false;
+    const fetcher = vi.fn<HistoryFetcher>((m,tf,signal,opts) => {
+      if (opts?.retry) return Promise.resolve(snap(m,tf,7));
+      signal.addEventListener("abort",()=> { aborted=true; });
+      return new Promise(resolve => { late=resolve; });
+    });
+    const {result}=renderHook(()=>useChartHistory("A","1s",fetcher,true));
+    await flush();
+    await act(async()=>{await vi.advanceTimersByTimeAsync(MIN_GAP_MS);result.current.retry();await vi.advanceTimersByTimeAsync(0);});
+    expect(aborted).toBe(true);
+    expect(fetcher).toHaveBeenLastCalledWith("A","1s",expect.anything(),{retry:true});
+    expect(result.current.data?.swaps).toBe(7);
+    await act(async()=>{late(snap("A","1s",99));await vi.advanceTimersByTimeAsync(0);});
+    expect(result.current.data?.swaps).toBe(7);
   });
 
   it("retry() asks the worker to retry now", async () => {
