@@ -1,0 +1,115 @@
+name: Bondfire isolated read-only billing diagnostics
+on:
+  push:
+    branches:
+      - bondfire-membership-qa
+permissions:
+  contents: read
+concurrency:
+  group: bondfire-membership-qa-isolated-project
+  cancel-in-progress: false
+jobs:
+  read-only:
+    if: >-
+      github.repository == 'deanpatrick091-hub/pixel-perfect-replay-57434' &&
+      github.ref == 'refs/heads/bondfire-membership-qa' &&
+      github.event_name == 'push' &&
+      github.event.head_commit.message == 'Run isolated Bondfire read-only billing diagnostics'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: bondfire-membership-qa
+    env:
+      BONDFIRE_QA_EXPECTED_SHA: ${{ vars.BONDFIRE_QA_EXPECTED_SHA }}
+    steps:
+      - name: Prove exact authorized revision without secrets
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = "deanpatrick091-hub/pixel-perfect-replay-57434"
+          test "$GITHUB_REF" = "refs/heads/bondfire-membership-qa"
+          test -n "$BONDFIRE_QA_EXPECTED_SHA"
+          test "$GITHUB_SHA" = "$BONDFIRE_QA_EXPECTED_SHA"
+      - name: Read exact test prices and isolated QA state only
+        shell: bash
+        env:
+          QA_STRIPE_KEY: ${{ secrets.BONDFIRE_QA_STRIPE_TEST_KEY }}
+          QA_SERVICE_KEY: ${{ secrets.BONDFIRE_QA_SERVICE_KEY }}
+          QA_PUBLIC_KEY: ${{ secrets.BONDFIRE_QA_PUBLISHABLE_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os,re,json,urllib.request,urllib.error
+          stripe=os.environ.get("QA_STRIPE_KEY","")
+          service=os.environ.get("QA_SERVICE_KEY","")
+          public=os.environ.get("QA_PUBLIC_KEY","")
+          flags={
+              "Stripe exact sandbox key shape":bool(re.fullmatch(r"(?:rk|sk)_test_[A-Za-z0-9]+",stripe)),
+              "Supabase dedicated QA server key shape":service.startswith("sb_secret_"),
+              "Supabase dedicated QA browser key shape":public.startswith("sb_publishable_"),
+          }
+          for label,ok in flags.items(): print(label, "PASS" if ok else "FAIL")
+          if not all(flags.values()): raise SystemExit("Credential shape rejected; values withheld.")
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def get(label,url,headers):
+              if not (url.startswith("https://api.stripe.com/v1/") or url.startswith("https://kjzmiuhukwbnehpkazfj.supabase.co/")): raise SystemExit("Unexpected diagnostic destination refused")
+              req=urllib.request.Request(url,headers=headers,method="GET")
+              try:
+                  with opener.open(req,timeout=15) as response:
+                      body=json.loads(response.read(2000000))
+                      print(label,"HTTP",response.status)
+                      return body
+              except urllib.error.HTTPError as ex:
+                  print(label,"HTTP",ex.code)
+                  if url.startswith("https://api.stripe.com/"):
+                      try:
+                          code=json.loads(ex.read(100000)).get("error",{}).get("code")
+                          if code in {"api_key_expired","invalid_api_key","resource_missing","permission_denied","account_invalid","parameter_unknown","rate_limit","secret_key_required"}: print(label,"safe Stripe code",code)
+                      except Exception: pass
+                  return None
+              except Exception:
+                  print(label,"network/response unavailable (details withheld)")
+                  return None
+          def stripe_get(label,path):
+              return get(label,"https://api.stripe.com/v1/"+path,{"Authorization":"Bearer "+stripe,"Stripe-Version":"2024-11-20.acacia","Accept":"application/json"})
+          all_ok=True
+          for currency,price_id,amount in [
+              ("gbp","price_1UpvetJuO0lP2kCCkTIK7hKC",500),
+              ("usd","price_1UpvetJuO0lP2kCCaFFCshwQ",600)]:
+              p=stripe_get("Exact "+currency.upper()+" test price","prices/"+price_id)
+              if p is None:
+                  all_ok=False
+                  continue
+              product=p.get("product")
+              if isinstance(product,dict):product=product.get("id")
+              r=p.get("recurring") or {}
+              checks={"exact price id":p.get("id")==price_id,"exact product id":product=="prod_VreyR5ZMWC2rM3","sandbox object":p.get("livemode") is False,
+                      "active":p.get("active") is not False,"type recurring":p.get("type")=="recurring","exact currency":p.get("currency")==currency,
+                      "fixed amount":p.get("unit_amount")==amount,"monthly":r.get("interval")=="month","interval count":r.get("interval_count")==1,
+                      "licensed":r.get("usage_type","licensed")=="licensed","no trial":r.get("trial_period_days") is None}
+              for k,v in checks.items():print(currency.upper(),k,"PASS" if v else "FAIL")
+              all_ok=all_ok and all(checks.values())
+          # These read only the API scopes required by later checkout QA; do not print response records.
+          for label,path in [("Customers endpoint","customers?limit=1"),("Events endpoint","events?limit=1"),("Invoices endpoint","invoices?limit=1"),("Subscriptions endpoint","subscriptions?limit=1"),("Checkout sessions endpoint","checkout/sessions?limit=1")]:
+              r=stripe_get(label,path)
+              ok=isinstance(r,dict) and r.get("object")=="list" and isinstance(r.get("data"),list) and all(isinstance(x,dict) and x.get("livemode") is False for x in r["data"])
+              print(label,"sandbox list check","PASS" if ok else "FAIL")
+              all_ok=all_ok and ok
+          base="https://kjzmiuhukwbnehpkazfj.supabase.co/"
+          h={"apikey":service,"Accept":"application/json"}
+          gate=get("QA gate",base+"rest/v1/access_gate?select=billing_mode,members_only&id=eq.true",h)
+          clean_gate=gate==[{"billing_mode":"disabled","members_only":False}]
+          print("Isolated QA gate pristine","PASS" if clean_gate else "FAIL")
+          all_ok=all_ok and clean_gate
+          users=get("QA Auth users",base+"auth/v1/admin/users?page=1&per_page=1000",h)
+          clean_users=isinstance(users,dict) and users.get("users")==[]
+          print("Isolated QA Auth users empty","PASS" if clean_users else "FAIL")
+          all_ok=all_ok and clean_users
+          for table in ["memberships","practice_accounts","practice_fills","markets"]:
+              rows=get("QA "+table,base+"rest/v1/"+table+"?select=*&limit=1",h)
+              ok=rows==[]
+              print("Isolated QA "+table+" empty","PASS" if ok else "FAIL")
+              all_ok=all_ok and ok
+          if not all_ok: raise SystemExit("Read-only diagnostics found a failing check. No checkout or mutation attempted.")
+          print("Exact catalog, read-only Stripe scopes and pristine isolated QA all verified. No checkout or mutation attempted.")
+          PY
