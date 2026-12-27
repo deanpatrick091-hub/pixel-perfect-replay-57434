@@ -104,27 +104,29 @@ async function getBrowser(){
  browser=await chromium.launch({headless:true});
  return browser;
 }
-async function visibleField(page:Browser,selectors:string,required=true){
- for(let i=0;i<20;i++){
+async function visibleField(page:Browser,label:string,selectors:string,required=true,waitMs=20_000){
+ for(let i=0;i<Math.ceil(waitMs/300);i++){
   for(const frame of page.frames()){
    const loc=frame.locator(selectors);
    const n=await loc.count();
    for(let j=0;j<n;j++)if(await loc.nth(j).isVisible())return loc.nth(j);
   }
-  if(!required)return null;
   await page.waitForTimeout(300);
  }
- throw Error("Required visible Stripe test form field unavailable (no bypass)");
+ if(!required)return null;
+ throw Error("Required visible Stripe test form field unavailable: "+label+" (no bypass)");
 }
-async function visibleText(page:Browser,pattern:RegExp,required=true){
- for(let i=0;i<20;i++){
-  const loc=page.getByText(pattern);
-  const n=await loc.count();
-  for(let j=0;j<n;j++)if(await loc.nth(j).isVisible())return loc.nth(j);
-  if(!required)return null;
+async function visibleText(page:Browser,label:string,pattern:RegExp,required=true,waitMs=20_000){
+ for(let i=0;i<Math.ceil(waitMs/300);i++){
+  for(const frame of page.frames()){
+   const loc=frame.getByText(pattern);
+   const n=await loc.count();
+   for(let j=0;j<n;j++)if(await loc.nth(j).isVisible())return loc.nth(j);
+  }
   await page.waitForTimeout(300);
  }
- throw Error("Required visible Stripe test control unavailable");
+ if(!required)return null;
+ throw Error("Required visible Stripe test control unavailable: "+label);
 }
 async function loginPage(email:string,pw:string,mobile=false){
  const b=await getBrowser(); const context=await b.newContext(mobile?{viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:2}:{viewport:{width:1280,height:900}});
@@ -141,37 +143,49 @@ async function loginPage(email:string,pw:string,mobile=false){
 }
 async function completeHosted(checkout:string,email:string,pw:string,free:boolean,currency:"gbp"|"usd"){
  if(!isStripeHostedUrl(checkout)||new URL(checkout).origin!=="https://checkout.stripe.com")throw Error("Refusing non-Stripe hosted Checkout");
- const {context,page}=await loginPage(email,pw,true);
+ const {context,page}=await loginPage(email,pw,false);
  try{
   await page.goto(checkout,{waitUntil:"domcontentloaded",timeout:60_000});
   if(new URL(page.url()).origin!=="https://checkout.stripe.com")throw Error("Unexpected Checkout destination");
-  const emailField=await visibleField(page,'input[name="email"],input[type="email"]',false);
+  console.log("QA stage: Stripe Checkout page loaded");
+  const emailField=await visibleField(page,"email",'input[name="email"],input[type="email"]',false,1500);
   if(emailField&&!(await emailField.inputValue()))await emailField.fill(email);
   if(free){
-   await (await visibleText(page,/^Add promotion code$/i)).click();
-   await (await visibleField(page,'input[name="promotionCode"],input[placeholder*="romotion"]')).fill(e["BONDFIRE_QA_PROMOTION_CODE"]!);
+   await (await visibleText(page,"promotion control",/^Add promotion code$/i)).click();
+   await (await visibleField(page,"promotion code",'input[name="promotionCode"],input[placeholder*="romotion"],input[autocomplete="off"][aria-label*="romotion"]')).fill(e["BONDFIRE_QA_PROMOTION_CODE"]!);
    await page.getByRole("button",{name:"Apply",exact:true}).click();
    // Do NOT enter any card or workaround required-card UI for the 100% promotion.
    await page.waitForTimeout(1200);
   } else {
-   let card=await visibleField(page,'input[name="cardNumber"],input#cardNumber,input[autocomplete="cc-number"]',false);
-   if(!card){const option=await visibleText(page,/^Card$/i,false);if(option)await option.click();card=await visibleField(page,'input[name="cardNumber"],input#cardNumber,input[autocomplete="cc-number"]');}
+   const cardSelector='input[name="cardNumber"],input#cardNumber,input[autocomplete="cc-number"],input[data-elements-stable-field-name="cardNumber"],input[name="number"]';
+   let card=await visibleField(page,"card number",cardSelector,false,3000);
+   if(!card){
+     const option=await visibleText(page,"card payment option",/^(Card|Credit card|Debit or credit card|Credit or debit card)$/i,false,3500);
+     if(option)await option.click();
+     card=await visibleField(page,"card number",cardSelector);
+   }
+   console.log("QA stage: Stripe card field visible");
    // Official Stripe sandbox test card. Never input live payment data.
    await card.fill("4242424242424242");
-   await (await visibleField(page,'input[name="cardExpiry"],input#cardExpiry,input[autocomplete="cc-exp"]')).fill("1234");
-   await (await visibleField(page,'input[name="cardCvc"],input#cardCvc,input[autocomplete="cc-csc"]')).fill("123");
+   await (await visibleField(page,"card expiry",'input[name="cardExpiry"],input#cardExpiry,input[autocomplete="cc-exp"],input[name="expiry"],input[data-elements-stable-field-name="cardExpiry"]')).fill("1234");
+   await (await visibleField(page,"card CVC",'input[name="cardCvc"],input#cardCvc,input[autocomplete="cc-csc"],input[name="cvc"],input[data-elements-stable-field-name="cardCvc"]')).fill("123");
   }
-  const country=await visibleField(page,'select[name="billingCountry"],select#billingCountry,select[autocomplete="country"]',false);
+  const country=await visibleField(page,"billing country",'select[name="billingCountry"],select#billingCountry,select[autocomplete="country"]',false,1500);
   if(country)await country.selectOption(currency==="gbp"?"GB":"US");
-  const name=await visibleField(page,'input[name="billingName"],input#billingName,input[autocomplete="cc-name"],input[autocomplete="name"]',false);
+  const name=await visibleField(page,"billing name",'input[name="billingName"],input#billingName,input[autocomplete="cc-name"],input[autocomplete="name"]',false,1500);
   if(name&&!(await name.inputValue()))await name.fill("Bondfire Sandbox QA");
-  const postcode=await visibleField(page,'input[name="billingPostalCode"],input#billingPostalCode,input[autocomplete="postal-code"]',false);
+  const postcode=await visibleField(page,"postal code",'input[name="billingPostalCode"],input#billingPostalCode,input[autocomplete="postal-code"]',false,1500);
   if(postcode&&!(await postcode.inputValue()))await postcode.fill(currency==="gbp"?"SW1A 1AA":"10001");
   const submit=page.getByRole("button",{name:/^(Subscribe|Start subscription|Pay|Confirm subscription)/i}).first();
   await submit.waitFor({state:"visible",timeout:30_000});
+  console.log("QA stage: submitting hosted sandbox form");
   await submit.click(); // one submission only; no retries, no challenge bypass.
   await page.waitForURL(QA_LOCAL_ORIGIN+"/membership?checkout=success",{timeout:90_000});
   await page.getByText("Membership confirmed.",{exact:true}).waitFor({state:"visible",timeout:60_000});
+ }catch(error){
+  const challenge=await visibleText(page,"verification challenge",/^(Verify you are human|Confirm you are human|Security check|Complete the security check)$/i,false,2500);
+  if(challenge)throw Error("Stripe hosted verification challenge requires manual completion");
+  throw error;
  }finally{await context.close()}
 }
 async function genuineWorkerMarket(){

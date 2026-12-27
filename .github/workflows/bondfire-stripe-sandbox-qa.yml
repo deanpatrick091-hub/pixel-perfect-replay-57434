@@ -41,7 +41,7 @@ jobs:
         run: |
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          printf '%s  %s\n' '75a8bc8dd57a3d205a395ea15a57d1abd02350ee39fd884a1af6221ee8c27c81' 'src/lib/billing/stripe-completed-checkout.qa.test.ts' | sha256sum -c
+          printf '%s  %s\n' 'd4961693fa14633ce5fec5bbae3a0d6b1b69b492c10c906e17e431dd3cc21be5' 'src/lib/billing/stripe-completed-checkout.qa.test.ts' | sha256sum -c
           printf '%s  %s\n' '57072085f6be674e0bb17f2ab84b6dd39424a7dfe8d152ddc5c718a77207886f' 'src/lib/billing/qa-return.server.ts' | sha256sum -c
           printf '%s  %s\n' '104a7dba58380224ebe858f3c3c577c42a57243480fa8095579fb9985195c585' 'src/lib/billing/qa-return.test.ts' | sha256sum -c
           printf '%s  %s\n' '069688b8ac277d5f287c2969c55f22695ed5b0032db3fe72c569a206980fcbe6' 'src/lib/billing/stripe.server.ts' | sha256sum -c
@@ -117,7 +117,7 @@ jobs:
           curl -fsS http://127.0.0.1:18182/auth >/dev/null
           rc=0
           ./node_modules/.bin/vitest run src/lib/billing/stripe-completed-checkout.qa.test.ts --reporter=default --reporter=json --outputFile="$tmp/report.json" >"$tmp/raw.log" 2>&1 || rc=$?
-          grep -E '^(Completed hosted sandbox Checkout and returned to QA membership: (gbp-paid|gbp-discount|usd-discount)|Actual signed delivery (gbp-paid|gbp-discount|usd-discount): processed|Verified actual sandbox Checkout [+] invoice [+] next invoice [+] event [+] active membership [+] portal: (gbp-paid|gbp-discount|usd-discount)|Genuine fresh exact Hostless market paper fill, idempotency and both independent mobile/desktop QA Portfolio views verified|Scoped auto QA cleanup complete; billing mode disabled and staged gate restored|QA stage: (checking exact test prices|checking pristine isolated project|isolated raw API reads passed|SDK disabled mode verified|isolated test gate enabled|SDK test mode verified|creating disposable QA Auth account|disposable QA Auth account created|starting authorized test checkout|sandbox hosted Checkout created))$' "$tmp/raw.log" || true
+          grep -E '^(Completed hosted sandbox Checkout and returned to QA membership: (gbp-paid|gbp-discount|usd-discount)|Actual signed delivery (gbp-paid|gbp-discount|usd-discount): processed|Verified actual sandbox Checkout [+] invoice [+] next invoice [+] event [+] active membership [+] portal: (gbp-paid|gbp-discount|usd-discount)|Genuine fresh exact Hostless market paper fill, idempotency and both independent mobile/desktop QA Portfolio views verified|Scoped auto QA cleanup complete; billing mode disabled and staged gate restored|QA stage: (checking exact test prices|checking pristine isolated project|isolated raw API reads passed|SDK disabled mode verified|isolated test gate enabled|SDK test mode verified|creating disposable QA Auth account|disposable QA Auth account created|starting authorized test checkout|sandbox hosted Checkout created|Stripe Checkout page loaded|Stripe card field visible|submitting hosted sandbox form))$' "$tmp/raw.log" || true
           python3 - "$tmp/report.json" "$rc" <<'PYCODE'
           import json,pathlib,re,sys
           p=pathlib.Path(sys.argv[1])
@@ -146,7 +146,8 @@ jobs:
                           (r"stripe_request_failed","application Stripe request failed"),
                           (r"wrong_mode_refused","application rejected object mode"),
                           (r"TimeoutError","browser operation timed out"),
-                          (r"Required visible Stripe test (?:form field|control) unavailable","hosted Checkout form control unavailable"),
+                          (r"Required visible Stripe test (?:form field|control) unavailable(?:: (?:card number|card expiry|card CVC|promotion control|promotion code|billing country|billing name|postal code|email|card payment option))?","hosted Checkout form control unavailable"),
+                          (r"Stripe hosted verification challenge requires manual completion","manual intervention required"),
                           (r"Actual signed Stripe CLI event delivery was not confirmed","real signed event not processed"),
                           (r"No genuine fresh","no fresh genuine worker data"),
                           (r"Genuine worker exact-market paper order did not fill","actual market paper order refused")
