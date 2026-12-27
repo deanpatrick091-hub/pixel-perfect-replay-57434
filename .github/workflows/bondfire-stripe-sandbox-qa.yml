@@ -11,7 +11,7 @@ jobs:
       github.repository == 'deanpatrick091-hub/pixel-perfect-replay-57434' &&
       github.ref == 'refs/heads/bondfire-membership-qa' &&
       github.event_name == 'push' &&
-      github.event.head_commit.message == 'Run isolated Bondfire Stripe sandbox checks'
+      github.event.head_commit.message == 'Run isolated Bondfire operator sandbox checks'
     concurrency:
       group: bondfire-membership-qa-isolated-project
       cancel-in-progress: false
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          printf '%s  %s\n' 'd4961693fa14633ce5fec5bbae3a0d6b1b69b492c10c906e17e431dd3cc21be5' 'src/lib/billing/stripe-completed-checkout.qa.test.ts' | sha256sum -c
+          printf '%s  %s\n' 'db0147731c5616cc10e642545fe5f3928c7607bc6542690f7b1c2932c8888f05' 'src/lib/billing/stripe-completed-checkout.qa.test.ts' | sha256sum -c
           printf '%s  %s\n' '57072085f6be674e0bb17f2ab84b6dd39424a7dfe8d152ddc5c718a77207886f' 'src/lib/billing/qa-return.server.ts' | sha256sum -c
           printf '%s  %s\n' '104a7dba58380224ebe858f3c3c577c42a57243480fa8095579fb9985195c585' 'src/lib/billing/qa-return.test.ts' | sha256sum -c
           printf '%s  %s\n' '069688b8ac277d5f287c2969c55f22695ed5b0032db3fe72c569a206980fcbe6' 'src/lib/billing/stripe.server.ts' | sha256sum -c
@@ -62,7 +62,7 @@ jobs:
           set -eu
           npm run build
           test -f .output/server/index.mjs
-      - name: Complete actual Stripe sandbox Checkouts and verify app and signed webhook
+      - name: Wait for operator-assisted test Checkouts then verify app and signed webhook
         shell: bash
         env:
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.BONDFIRE_QA_PUBLISHABLE_KEY }}
@@ -70,7 +70,7 @@ jobs:
           STRIPE_TEST_SECRET_KEY: ${{ secrets.BONDFIRE_QA_STRIPE_TEST_KEY }}
           BONDFIRE_QA_PROMOTION_CODE: ${{ secrets.BONDFIRE_QA_PROMOTION_CODE }}
           RUN_STRIPE_COMPLETED_QA: '1'
-          BONDFIRE_QA_STRIPE_PHASE: auto
+          BONDFIRE_QA_STRIPE_PHASE: operator
         run: |
           set -eu
           umask 077
@@ -83,7 +83,7 @@ jobs:
           assert not any(os.environ.get(k) for k in ("STRIPE_LIVE_SECRET_KEY","STRIPE_LIVE_WEBHOOK_SECRET","MARKET_ACCESS_TOKEN_SECRET")), "Live credentials refused"
           PYCODE
           tmp=$(mktemp -d)
-          trap 'test -z "${server_pid:-}" || kill "$server_pid" 2>/dev/null || true; test -z "${cli_pid:-}" || kill "$cli_pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+          trap 'test -z "${status_pid:-}" || kill "$status_pid" 2>/dev/null || true; test -z "${server_pid:-}" || kill "$server_pid" 2>/dev/null || true; test -z "${cli_pid:-}" || kill "$cli_pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
           export BONDFIRE_QA_STRIPE_TAG="run${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
           export BONDFIRE_QA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/bondfire-qa-browser/node_modules/playwright/index.mjs"
           export MARKET_ACCESS_TOKEN_SECRET_TEST="$(openssl rand -hex 32)"
@@ -115,6 +115,14 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:18182/auth >/dev/null
+          export BONDFIRE_QA_STATUS_FILE="$tmp/operator-status.txt"
+          touch "$BONDFIRE_QA_STATUS_FILE"
+          # Public log is allowlisted, no raw Checkout links, IDs, emails or credentials.
+          echo "Operator may locate three synthetic sandbox customers by run tag: $BONDFIRE_QA_STRIPE_TAG"
+          (
+            tail -n +1 -F "$BONDFIRE_QA_STATUS_FILE" 2>/dev/null | grep --line-buffered -E '^(READY (gbp-paid|gbp-discount|usd-discount)|WAITING FOR ALL THREE|COMPLETED (gbp-paid|gbp-discount|usd-discount)|OPERATOR DEADLINE)$'
+          ) &
+          status_pid=$!
           rc=0
           ./node_modules/.bin/vitest run src/lib/billing/stripe-completed-checkout.qa.test.ts --reporter=default --reporter=json --outputFile="$tmp/report.json" >"$tmp/raw.log" 2>&1 || rc=$?
           grep -E '^(Completed hosted sandbox Checkout and returned to QA membership: (gbp-paid|gbp-discount|usd-discount)|Actual signed delivery (gbp-paid|gbp-discount|usd-discount): processed|Verified actual sandbox Checkout [+] invoice [+] next invoice [+] event [+] active membership [+] portal: (gbp-paid|gbp-discount|usd-discount)|Genuine fresh exact Hostless market paper fill, idempotency and both independent mobile/desktop QA Portfolio views verified|Scoped auto QA cleanup complete; billing mode disabled and staged gate restored|QA stage: (checking exact test prices|checking pristine isolated project|isolated raw API reads passed|SDK disabled mode verified|isolated test gate enabled|SDK test mode verified|creating disposable QA Auth account|disposable QA Auth account created|starting authorized test checkout|sandbox hosted Checkout created|Stripe Checkout page loaded|Stripe card field visible|submitting hosted sandbox form))$' "$tmp/raw.log" || true
@@ -137,6 +145,8 @@ jobs:
                           (r"QA verification failed: fresh QA (?:mode|gate)","QA switch not pristine"),
                           (r"QA verification failed: no existing QA Auth users","QA project contains accounts"),
                           (r"QA prepare stage incomplete; no further operation","preparation incomplete"),
+                          (r"Operator sandbox completion deadline reached","operator completion timeout"),
+                          (r"Operator sandbox session expired","operator session expired"),
                           (r"QA verification failed: SDK confirms (?:disabled|test) billing mode","SDK mode mismatch"),
                           (r"billing_mode_unavailable","SDK billing mode RPC unavailable"),
                           (r"QA Auth list schema mismatch","unexpected Auth schema"),

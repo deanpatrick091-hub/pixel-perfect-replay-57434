@@ -4,23 +4,25 @@
  * Cleanup refuses to remove active sandbox subscriptions. A dashboard/portal operator cancels them first.
  */
 import { afterAll, describe, expect, it } from "vitest";
+import { appendFileSync } from "node:fs";
 import { QA_LOCAL_ORIGIN } from "./qa-return.server";
 import { PLAN, PLAN_PRICE_IDS, RETURN_ORIGINS, STRIPE_API_VERSION, isTestKey, isPlanPrice, isStripeHostedUrl, pickSubscription, hasAccess } from "./core";
 const e=process.env, REF="kjzmiuhukwbnehpkazfj";
 const url="https://"+REF+".supabase.co";
 const phase=e["BONDFIRE_QA_STRIPE_PHASE"];
+const runtime=phase==="auto"||phase==="operator";
 const tag=e["BONDFIRE_QA_STRIPE_TAG"]??"";
 const key=e["STRIPE_TEST_SECRET_KEY"]??"";
 const apiKey=e["SUPABASE_SERVICE_ROLE_KEY"]??"";
-const qaPassword=phase==="auto" ? crypto.randomUUID()+"Qa!9" : e["BONDFIRE_QA_SYNTHETIC_PASSWORD"]??"";
+const qaPassword=runtime ? crypto.randomUUID()+"Qa!9" : e["BONDFIRE_QA_SYNTHETIC_PASSWORD"]??"";
 const expected=Object.freeze([
  {label:"gbp-paid",currency:"gbp" as const,invoice:500},
  {label:"gbp-discount",currency:"gbp" as const,invoice:0},
  {label:"usd-discount",currency:"usd" as const,invoice:0},
 ]);
 const enabled=e["RUN_STRIPE_COMPLETED_QA"]==="1" && e["SUPABASE_URL"]===url && e["BONDFIRE_QA_CONFIRM"]===REF &&
- /^(prepare|verify|cleanup|auto)$/.test(phase??"") && /^[a-z0-9]{6,20}$/.test(tag) && isTestKey(key) &&
- apiKey.startsWith("sb_secret_") && (phase!=="auto"||Boolean(e["BONDFIRE_QA_PROMOTION_CODE"])) && !e["STRIPE_LIVE_SECRET_KEY"] && !e["STRIPE_LIVE_WEBHOOK_SECRET"] && !e["MARKET_ACCESS_TOKEN_SECRET"];
+ /^(prepare|verify|cleanup|auto|operator)$/.test(phase??"") && /^[a-z0-9]{6,20}$/.test(tag) && isTestKey(key) &&
+ apiKey.startsWith("sb_secret_") && (!runtime||Boolean(e["BONDFIRE_QA_PROMOTION_CODE"])) && !e["STRIPE_LIVE_SECRET_KEY"] && !e["STRIPE_LIVE_WEBHOOK_SECRET"] && !e["MARKET_ACCESS_TOKEN_SECRET"];
 type J=Record<string,unknown>;
 const list=(j:J)=>Array.isArray(j["data"])?j["data"] as J[]:[];
 const str=(v:unknown)=>typeof v==="string"?v:"";
@@ -95,6 +97,33 @@ let browser:Browser;
 let qaGateEntered=false;
 let qaPrepared=false;
 const createdMarkets=new Set<string>();
+const operatorSessions:{label:string;sessionId:string;customer:string}[]=[];
+function operatorNote(label:string){
+ // Status file contains only allowlisted synthetic phase labels, never session URL/ID, email or secret.
+ const path=e["BONDFIRE_QA_STATUS_FILE"]??"";
+ if(phase!=="operator"||!path.startsWith("/")||!path.endsWith("/operator-status.txt"))return;
+ if(!/^(?:READY (?:gbp-paid|gbp-discount|usd-discount)|WAITING FOR ALL THREE|COMPLETED (?:gbp-paid|gbp-discount|usd-discount)|OPERATOR DEADLINE)$/.test(label))throw Error("Invalid operator status label");
+ appendFileSync(path,label+"\n",{encoding:"utf8",mode:0o600});
+}
+async function waitForOperator(){
+ if(phase!=="operator")throw Error("Operator-assisted mode required");
+ eq(operatorSessions.length,3,"exact operator session count");
+ operatorNote("WAITING FOR ALL THREE");
+ const completed=new Set<string>(),deadline=Date.now()+8*60_000;
+ while(Date.now()<deadline){
+   for(const entry of operatorSessions){
+     if(completed.has(entry.label))continue;
+     const session=await stripe("/checkout/sessions/"+entry.sessionId);
+     eq(session["customer"],entry.customer,"operator exact session customer");
+     if(session["status"]==="expired")throw Error("Operator sandbox session expired");
+     if(session["status"]==="complete"){completed.add(entry.label);operatorNote("COMPLETED "+entry.label);}
+   }
+   if(completed.size===3)return;
+   await new Promise(r=>setTimeout(r,5000));
+ }
+ operatorNote("OPERATOR DEADLINE");
+ throw Error("Operator sandbox completion deadline reached");
+}
 const localWorker="https://bondfire-market-worker.hostless.app";
 async function getBrowser(){
  if(browser)return browser;
@@ -200,7 +229,7 @@ async function genuineWorkerMarket(){
    const k=m["kind"]==="curve"?"curve":m["kind"]==="amm"?"pool":null;
    return k&&m["chain"]==="solana"&&m["id"]===`solana:${k}:${m["address"]}`&&
     /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(str(m["mint"]))&& /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(str(m["address"]))&&
-    m["status"]==="active"&&m["quoteCcy"]==="SOL"&&m["tradeFeed"]==="live"&&pos(m["priceQuote"])&&str(m["quoteModel"])&&goodTime(m["stateUpdatedAt"]);
+    m["status"]==="active"&&m["quoteCcy"]==="SOL"&&m["tradeFeed"]==="live"&&pos(m["priceQuote"])&&pos(m["reserveQuote"])&&pos(m["reserveBase"])&&str(m["quoteModel"])&&goodTime(m["stateUpdatedAt"]);
  });
  if(!m)throw Error("No genuine fresh exact-market quote; first fill not verified");
  const iso=(x:unknown)=>typeof x==="number"?new Date(x).toISOString():null;
@@ -241,7 +270,7 @@ async function verifyGenuineFill(uid:string,email:string,pw:string){
 }
 describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions (QA only)",()=>{
  afterAll(async()=>{
-   if(phase!=="auto"||!qaGateEntered)return;
+   if(!runtime||!qaGateEntered)return;
    let clean=true;
    try {if(browser)await browser.close();}catch{clean=false;}
    // Close gate and disable billing before any cleanup.
@@ -257,7 +286,7 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
    expect(clean).toBe(true);
    console.log("Scoped auto QA cleanup complete; billing mode disabled and staged gate restored");
  },180_000);
- it.skipIf(phase!=="prepare"&&phase!=="auto")("prepare paid GBP + discounted GBP + discounted USD sessions with no URL or key logged",async()=>{
+ it.skipIf(phase!=="prepare"&&!runtime)("prepare paid GBP + discounted GBP + discounted USD sessions with no URL or key logged",async()=>{
   console.log("QA stage: checking exact test prices");
   await prices();
   console.log("QA stage: checking pristine isolated project");
@@ -286,7 +315,7 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
       created.push(uid);
       console.log("QA stage: disposable QA Auth account created");
       console.log("QA stage: starting authorized test checkout");
-      const result=await createCheckout(uid,email,x.currency,phase==="auto"?QA_LOCAL_ORIGIN:RETURN_ORIGINS[3] as string);
+      const result=await createCheckout(uid,email,x.currency,runtime?QA_LOCAL_ORIGIN:RETURN_ORIGINS[3] as string);
       if(!("url" in result)||!isStripeHostedUrl(result.url)){
         const err="error" in result?result.error:"invalid_url";
         throw Error("Sandbox hosted Checkout creation failed: "+err);
@@ -301,25 +330,34 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
       eq(sessions[0]?.["amount_total"],PLAN.prices[x.currency].unitAmount,"undiscounted amount");
       eq(sessions[0]?.["allow_promotion_codes"],true,"allow code in hosted Checkout");
       eq(sessions[0]?.["payment_method_collection"],"if_required","card only if needed");
-      if(phase==="auto") {
+      if(runtime) {
         eq(sessions[0]?.["success_url"],QA_LOCAL_ORIGIN+"/membership?checkout=success","safe exact QA return");
-        await completeHosted(result.url,email,pw,x.invoice===0,x.currency);
-        console.log("Completed hosted sandbox Checkout and returned to QA membership:",x.label);
+        if(phase==="operator"){
+          const sessionId=str(sessions[0]?.["id"]);
+          if(!/^cs_test_[A-Za-z0-9]+$/.test(sessionId))throw Error("Exact operator test session id missing");
+          operatorSessions.push({label:x.label,sessionId,customer});
+          operatorNote("READY "+x.label);
+        }else{
+          await completeHosted(result.url,email,pw,x.invoice===0,x.currency);
+          console.log("Completed hosted sandbox Checkout and returned to QA membership:",x.label);
+        }
       } else console.log("Prepared synthetic QA email label:",email); // Never logs Checkout URL/session IDs.
     }
+    if(phase==="operator")await waitForOperator();
     qaPrepared=true;
     // Deliberate pause: QA gate/test mode retained until completed and explicit cleanup; not production.
   }catch(error){
-    for(const uid of created)try{await cleanUser(uid,phase==="auto")}catch{console.log("Synthetic QA cleanup incomplete; inspect isolated project only.")}
+    for(const uid of created)try{await cleanUser(uid,runtime)}catch{console.log("Synthetic QA cleanup incomplete; inspect isolated project only.")}
     await setGate("disabled",false);
     throw error;
   }
- },420_000);
- it.skipIf(phase!=="verify"&&phase!=="auto")("verify actual completed sandbox checkouts, invoices, event proof, active membership and portal",async()=>{
-  if(phase==="auto"&&!qaPrepared)throw Error("QA prepare stage incomplete; no further operation");
+ },780_000);
+ it.skipIf(phase!=="verify"&&!runtime)("verify actual completed sandbox checkouts, invoices, event proof, active membership and portal",async()=>{
+  if(runtime&&!qaPrepared)throw Error("QA prepare stage incomplete; no further operation");
   await prices();const g=await gate();eq(g["billing_mode"],"test","test mode");eq(g["members_only"],true,"private QA gate");
   const all=await users();
   const {membershipView,createPortal}=await import("./stripe.server");
+  let genuineOrderAccount:{uid:string;email:string}|null=null;
   for(const x of expected){
     const u=all.find(u=>u["email"]===mail(x.label));
     if(!u)throw Error("Expected synthetic QA account not found for "+x.label);
@@ -363,17 +401,18 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
     eq(actual["livemode"],false,"real sandbox event retrieved");
     eq(actual["type"],"checkout.session.completed","exact real event type");
     let processed:J[]=[];
-    for(let attempt=0;attempt<30;attempt++){processed=await rows("/rest/v1/stripe_events?select=id,processed_at&mode=eq.test&id=eq."+str(actual["id"]));if(processed[0]?.["processed_at"]||phase!=="auto"||e["BONDFIRE_QA_SIGNED_LISTENER_UNAVAILABLE"]==="1")break;await new Promise(r=>setTimeout(r,1000));}
-    if(phase==="auto"&&e["BONDFIRE_QA_SIGNED_LISTENER_UNAVAILABLE"]!=="1"&&!processed[0]?.["processed_at"])throw Error("Actual signed Stripe CLI event delivery was not confirmed");
+    for(let attempt=0;attempt<30;attempt++){processed=await rows("/rest/v1/stripe_events?select=id,processed_at&mode=eq.test&id=eq."+str(actual["id"]));if(processed[0]?.["processed_at"]||!runtime||e["BONDFIRE_QA_SIGNED_LISTENER_UNAVAILABLE"]==="1")break;await new Promise(r=>setTimeout(r,1000));}
+    if(runtime&&e["BONDFIRE_QA_SIGNED_LISTENER_UNAVAILABLE"]!=="1"&&!processed[0]?.["processed_at"])throw Error("Actual signed Stripe CLI event delivery was not confirmed");
     console.log("Actual signed delivery "+x.label+": "+(processed[0]?.["processed_at"]?"processed":"not yet verified"));
     const view=await membershipView(uid,await rows(`/rest/v1/memberships?select=mode,status,currency,current_period_end,cancel_at_period_end&user_id=eq.${uid}`) as never,true);
     eq(view.active,true,"server confirmed active membership");eq(view.mode,"test","sandbox entitlement");
-    const p=await createPortal(uid,phase==="auto"?QA_LOCAL_ORIGIN:RETURN_ORIGINS[3] as string);
+    const p=await createPortal(uid,runtime?QA_LOCAL_ORIGIN:RETURN_ORIGINS[3] as string);
     if(!("url" in p)||!isStripeHostedUrl(p.url))throw Error("Sandbox portal link unavailable");
     console.log("Verified actual sandbox Checkout + invoice + next invoice + event + active membership + portal:",x.label);
-    if(phase==="auto"&&x.label==="gbp-paid")await verifyGenuineFill(uid,mail(x.label),qaPassword);
+    if(runtime&&x.label==="gbp-paid")genuineOrderAccount={uid,email:mail(x.label)};
   }
- },260_000);
+  if(runtime&&genuineOrderAccount)await verifyGenuineFill(genuineOrderAccount.uid,genuineOrderAccount.email,qaPassword);
+ },360_000);
  it.skipIf(phase!=="cleanup")("remove only verified synthetic QA rows after operator cancels sandbox subscriptions",async()=>{
   const all=await users();
   for(const x of expected){
