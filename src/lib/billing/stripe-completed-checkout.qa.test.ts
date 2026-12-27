@@ -12,7 +12,7 @@ const phase=e["BONDFIRE_QA_STRIPE_PHASE"];
 const tag=e["BONDFIRE_QA_STRIPE_TAG"]??"";
 const key=e["STRIPE_TEST_SECRET_KEY"]??"";
 const apiKey=e["SUPABASE_SERVICE_ROLE_KEY"]??"";
-const qaPassword=phase==="auto" ? crypto.randomUUID()+"Qa"+crypto.randomUUID() : e["BONDFIRE_QA_SYNTHETIC_PASSWORD"]??"";
+const qaPassword=phase==="auto" ? crypto.randomUUID()+"Qa!9" : e["BONDFIRE_QA_SYNTHETIC_PASSWORD"]??"";
 const expected=Object.freeze([
  {label:"gbp-paid",currency:"gbp" as const,invoice:500},
  {label:"gbp-discount",currency:"gbp" as const,invoice:0},
@@ -40,7 +40,13 @@ async function admin(path:string,method="GET",body?:J):Promise<{status:number;da
  if(!enabled||!path.startsWith("/auth/v1/")&&!path.startsWith("/rest/v1/")) throw Error("Supabase QA only");
  const r=await fetch(url+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),headers:{apikey:apiKey,"Content-Type":"application/json",Prefer:"return=representation"},
  ...(body?{body:JSON.stringify(body)}:{})});
- if(!r.ok)throw Error("Isolated Supabase HTTP "+r.status+" (response withheld)");
+ if(!r.ok){
+   const allowed=["validation_failed","weak_password","email_address_invalid","email_exists","unexpected_failure","not_admin","over_request_rate_limit"];
+   const body=await r.json().catch(()=>null) as J|null;
+   const hint=body?.["error_code"]??body?.["code"];
+   const safeHint=typeof hint==="string"&&allowed.includes(hint)?": "+hint:"";
+   throw Error("Isolated Supabase HTTP "+r.status+safeHint+" (response withheld)");
+ }
  const raw=await r.text();
  return{status:r.status,data:raw?JSON.parse(raw):null};
 }
@@ -249,7 +255,7 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
   eq(disabledCtx,null,"SDK confirms disabled billing mode");
   console.log("QA stage: SDK disabled mode verified");
   const pw=qaPassword;
-  if(pw.length<16)throw Error("Separate privately supplied QA-only strong test password required");
+  if(new TextEncoder().encode(pw).length<16||new TextEncoder().encode(pw).length>72)throw Error("QA password length outside supported 16–72 byte range");
   const created:string[]=[];
   qaGateEntered=true;
   await setGate("test",true);

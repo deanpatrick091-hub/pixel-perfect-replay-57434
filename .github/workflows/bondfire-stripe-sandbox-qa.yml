@@ -41,7 +41,7 @@ jobs:
         run: |
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          printf '%s  %s\n' '731c7af3d71771a77e83a40f5b9170cdc30246af14c99fe0a529486bca704829' 'src/lib/billing/stripe-completed-checkout.qa.test.ts' | sha256sum -c
+          printf '%s  %s\n' '75a8bc8dd57a3d205a395ea15a57d1abd02350ee39fd884a1af6221ee8c27c81' 'src/lib/billing/stripe-completed-checkout.qa.test.ts' | sha256sum -c
           printf '%s  %s\n' '57072085f6be674e0bb17f2ab84b6dd39424a7dfe8d152ddc5c718a77207886f' 'src/lib/billing/qa-return.server.ts' | sha256sum -c
           printf '%s  %s\n' '104a7dba58380224ebe858f3c3c577c42a57243480fa8095579fb9985195c585' 'src/lib/billing/qa-return.test.ts' | sha256sum -c
           printf '%s  %s\n' '069688b8ac277d5f287c2969c55f22695ed5b0032db3fe72c569a206980fcbe6' 'src/lib/billing/stripe.server.ts' | sha256sum -c
@@ -132,7 +132,7 @@ jobs:
                   for raw in t.get("failureMessages",[]):
                       for pattern,label in [
                           (r"Sandbox Stripe HTTP [0-9]{3}","Stripe sandbox API status"),
-                          (r"Isolated Supabase HTTP [0-9]{3}","isolated Supabase API status"),
+                          (r"Isolated Supabase HTTP [0-9]{3}(?:: (?:validation_failed|weak_password|email_address_invalid|email_exists|unexpected_failure|not_admin|over_request_rate_limit))?","isolated Supabase API status"),
                           (r"Exact sandbox plan price did not match","exact plan price mismatch"),
                           (r"QA verification failed: fresh QA (?:mode|gate)","QA switch not pristine"),
                           (r"QA verification failed: no existing QA Auth users","QA project contains accounts"),
@@ -140,6 +140,7 @@ jobs:
                           (r"QA verification failed: SDK confirms (?:disabled|test) billing mode","SDK mode mismatch"),
                           (r"billing_mode_unavailable","SDK billing mode RPC unavailable"),
                           (r"QA Auth list schema mismatch","unexpected Auth schema"),
+                          (r"QA password length outside supported 16–72 byte range","QA generated password length invalid"),
                           (r"Sandbox hosted Checkout creation failed: (?:not_configured|already_subscribed|no_customer|unavailable|invalid_url)","app Checkout returned safe error"),
                           (r"Non-test Stripe object rejected","Stripe object mode mismatched"),
                           (r"stripe_request_failed","application Stripe request failed"),
