@@ -5,6 +5,7 @@
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { appendFileSync } from "node:fs";
+import { ClockAdvancementUnderway,waitReadyClock,advanceReadyClock,deleteReadyClock } from "./qa-clock-readiness";
 import { QA_LOCAL_ORIGIN } from "./qa-return.server";
 import { PLAN, PLAN_PRICE_IDS, RETURN_ORIGINS, STRIPE_API_VERSION, isTestKey, isPlanPrice, isStripeHostedUrl, pickSubscription, hasAccess } from "./core";
 const e=process.env, REF="kjzmiuhukwbnehpkazfj";
@@ -36,7 +37,14 @@ async function stripe(path:string,method:"GET"|"POST"|"DELETE"="GET",body?:URLSe
  if(!enabled||!path.startsWith("/")||(version!==STRIPE_API_VERSION&&(!lifecycle||version!=="2026-12-16.endive"||!path.startsWith("/test_helpers/test_clocks"))))throw Error("Stripe QA only");
  const r=await fetch("https://api.stripe.com/v1"+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),
  headers:{Authorization:"Bearer "+key,"Stripe-Version":version,...(body?{"Content-Type":"application/x-www-form-urlencoded"}:{})},...(body?{body}:{} )});
- if(!r.ok)throw Error("Sandbox Stripe HTTP "+r.status+" (response withheld)");
+ if(!r.ok){
+   // Inspect only the exact documented/observed Test Clock conflict; raw response never logged.
+   if(lifecycle&&r.status===429&&method!=="GET"&&/^\/test_helpers\/test_clocks\/clock_[a-zA-Z0-9]+(?:\/advance)?$/.test(path)){
+     const detail=await r.json().catch(()=>null) as {error?:{message?:string}}|null;
+     if(/^Test clock advancement underway - cannot perform modifications[.]?$/.test(detail?.error?.message??""))throw new ClockAdvancementUnderway();
+   }
+   throw Error("Sandbox Stripe HTTP "+r.status+" (response withheld)");
+ }
  const j=await r.json() as J;
  if(method==="DELETE" && (/^\/customers\/cus_[a-zA-Z0-9]+$/.test(path)||(lifecycle&&/^\/test_helpers\/test_clocks\/clock_[a-zA-Z0-9]+$/.test(path)))){eq(j["deleted"],true,"synthetic customer deletion");eq(j["id"],path.split("/").at(-1),"deleted synthetic customer identity");return j;}
  if(j["object"]!=="list" && j["livemode"]!==false)throw Error("Non-test Stripe object rejected");
@@ -107,7 +115,7 @@ function operatorNote(label:string){
  // Status file contains only allowlisted synthetic phase labels, never session URL/ID, email or secret.
  const path=e["BONDFIRE_QA_STATUS_FILE"]??"";
  if(!operatorMode||!path.startsWith("/")||!path.endsWith("/operator-status.txt"))return;
- if(!/^(?:READY (?:gbp-paid|gbp-discount|usd-discount)|WAITING FOR ALL THREE|WAITING FOR CHECKOUT|COMPLETED (?:gbp-paid|gbp-discount|usd-discount)|OPERATOR DEADLINE|LIFECYCLE ACTIVE|CLOCK ATTACHED|RENEWAL VERIFIED|RENEWAL NOT TESTED|PORTAL READY|CANCELLATION SCHEDULED|CANCELLATION VERIFIED|CANCELLATION DEADLINE)$/.test(label))throw Error("Invalid operator status label");
+ if(!/^(?:READY (?:gbp-paid|gbp-discount|usd-discount)|WAITING FOR ALL THREE|WAITING FOR CHECKOUT|COMPLETED (?:gbp-paid|gbp-discount|usd-discount)|OPERATOR DEADLINE|LIFECYCLE ACTIVE|CLOCK ATTACHED|CLOCK READY|RENEWAL VERIFIED|RENEWAL NOT TESTED|PORTAL READY|CANCELLATION SCHEDULED|CANCELLATION VERIFIED|CANCELLATION DEADLINE)$/.test(label))throw Error("Invalid operator status label");
  appendFileSync(path,label+"\n",{encoding:"utf8",mode:0o600});
 }
 async function waitForOperator(){
@@ -263,20 +271,16 @@ async function exactSignedEvent(type:string,objectId:string,predicate:(v:J)=>boo
  }
  throw Error("Actual lifecycle signed event not processed");
 }
-async function clockWait(id:string){
- for(let i=0;i<45;i++){
-  const c=await stripe("/test_helpers/test_clocks/"+id,"GET",undefined,CLOCK_API);
-  eq(c["id"],id,"exact synthetic clock identity");
-  if(c["status"]==="ready")return;
-  if(c["status"]==="internal_failure")throw Error("Sandbox test clock internal failure");
-  await new Promise(r=>setTimeout(r,2000));
- }
- throw Error("Sandbox test clock deadline reached");
+async function readExactClock(id:string){
+ const c=await stripe("/test_helpers/test_clocks/"+id,"GET",undefined,CLOCK_API);
+ return {id:str(c["id"]),status:str(c["status"]),frozenTime:Number(c["frozen_time"])};
 }
 async function advanceClock(target:number){
  if(!clockId)throw Error("No verified sandbox test clock");
- await stripe("/test_helpers/test_clocks/"+clockId+"/advance","POST",new URLSearchParams({frozen_time:String(target)}),CLOCK_API);
- await clockWait(clockId);
+ const id=clockId;
+ await advanceReadyClock(()=>readExactClock(id),async next=>{
+  await stripe("/test_helpers/test_clocks/"+id+"/advance","POST",new URLSearchParams({frozen_time:String(next)}),CLOCK_API);
+ },id,target);
 }
 async function lifecycleProof(uid:string,customer:string,subId:string,initialSub:J){
  if(!lifecycle)throw Error("Isolated lifecycle mode required");
@@ -286,7 +290,8 @@ async function lifecycleProof(uid:string,customer:string,subId:string,initialSub
  if(!Number.isInteger(period)||period<=Date.now()/1000)throw Error("Initial lifecycle period invalid");
  // New documented Test Clock endpoint can attach to an existing exact synthetic customer.
  try{
-  const clock=await stripe("/test_helpers/test_clocks","POST",new URLSearchParams({customer,frozen_time:String(Math.floor(Date.now()/1000)+60),name:"Bondfire isolated lifecycle "+tag}),CLOCK_API);
+  const initialFrozen=Math.floor(Date.now()/1000)+60;
+  const clock=await stripe("/test_helpers/test_clocks","POST",new URLSearchParams({customer,frozen_time:String(initialFrozen),name:"Bondfire isolated lifecycle "+tag}),CLOCK_API);
   const id=str(clock["id"]);
   if(!/^clock_[A-Za-z0-9]+$/.test(id))throw Error("Unexpected test clock identity");
   clockId=id;clockUid=uid;clockCustomer=customer;
@@ -294,6 +299,8 @@ async function lifecycleProof(uid:string,customer:string,subId:string,initialSub
   eq(c["test_clock"],clockId,"clock attached to exact synthetic customer");
   eq(md(c)?.["user_id"],uid,"clock customer owner");
   operatorNote("CLOCK ATTACHED");
+  await waitReadyClock(()=>readExactClock(id),id,initialFrozen);
+  operatorNote("CLOCK READY");
  }catch(error){
   // Explicit 400 or 403 from attach may mean account/config unsupported; no additional scope requested.
   if(clockId||!(error instanceof Error)||!/^Sandbox Stripe HTTP (400|403) /.test(error.message))throw error;
@@ -389,17 +396,16 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
    if(createdMarkets.size)try{await admin("/rest/v1/reference_prices?pair=eq.SOL%2FUSD","DELETE");}catch{clean=false;}
    try{
      const all=await users();
-     let clockClean=false;
      if(clockId&&clockUid&&clockCustomer){
        try{
          const c=await stripe("/customers/"+clockCustomer);
          eq(c["test_clock"],clockId,"cleanup exact synthetic clock");
          eq(md(c)?.["user_id"],clockUid,"cleanup exact owner");
-         await stripe("/test_helpers/test_clocks/"+clockId,"DELETE",undefined,CLOCK_API);
-         clockClean=true;
+         const id=clockId;
+         await deleteReadyClock(()=>readExactClock(id),async()=>{await stripe("/test_helpers/test_clocks/"+id,"DELETE",undefined,CLOCK_API)},id);
        }catch{clean=false;}
      }
-     for(const x of expected){const u=all.find(u=>u["email"]===mail(x.label));if(u)try{await cleanUser(str(u["id"]),true,clockClean&&str(u["id"])===clockUid)}catch{clean=false;}}
+     for(const x of expected){const u=all.find(u=>u["email"]===mail(x.label));if(u)try{await cleanUser(str(u["id"]),true,!!clockId&&str(u["id"])===clockUid)}catch{clean=false;}}
      if((await users()).some(u=>expected.some(x=>u["email"]===mail(x.label))))clean=false;
    }catch{clean=false;}
    try {await setGate("disabled",false);}catch{clean=false;}
