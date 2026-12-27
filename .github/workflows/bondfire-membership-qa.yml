@@ -1,0 +1,60 @@
+name: Bondfire isolated membership QA
+on:
+  push:
+    branches:
+      - bondfire-membership-qa
+permissions:
+  contents: read
+concurrency:
+  group: bondfire-membership-qa-isolated-project
+  cancel-in-progress: false
+jobs:
+  isolated-qa:
+    if: >-
+      github.repository == 'deanpatrick091-hub/pixel-perfect-replay-57434' &&
+      github.ref == 'refs/heads/bondfire-membership-qa' &&
+      github.event_name == 'push' &&
+      (github.event.head_commit.message == 'Run isolated Bondfire QA migrations and tests' ||
+       github.event.head_commit.message == 'Run isolated Bondfire QA tests only')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: bondfire-membership-qa
+    env:
+      SUPABASE_URL: https://kjzmiuhukwbnehpkazfj.supabase.co
+      BONDFIRE_QA_CONFIRM: kjzmiuhukwbnehpkazfj
+      BONDFIRE_QA_EXPECTED_SHA: ${{ vars.BONDFIRE_QA_EXPECTED_SHA }}
+    steps:
+      - name: Prove exact authorized revision before accessing any secrets
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = "deanpatrick091-hub/pixel-perfect-replay-57434"
+          test "$GITHUB_REF" = "refs/heads/bondfire-membership-qa"
+          test -n "$BONDFIRE_QA_EXPECTED_SHA"
+          test "$GITHUB_SHA" = "$BONDFIRE_QA_EXPECTED_SHA"
+      - name: Check out exact commit without persistent credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify migration and test sources
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' '03c8da2a76f84d2686952a1fffef9492b887d6bda4f4a2e4cc2c495b351761c5' db/qa/supabase-qa-migrations.sql | sha256sum -c
+          printf '%s  %s\n' 'e1007af5c350830da757652865720f212fb2364ee673de434a284b0c08b4658c' db/qa/supabase-hosted-qa.py | sha256sum -c
+          printf '%s  %s\n' '9d0147fb97c3dd888a9286da571333498343ee9357783155c0f11a504eae9fbb' db/qa/apply-qa-migrations.py | sha256sum -c
+          python3 -m py_compile db/qa/supabase-hosted-qa.py db/qa/apply-qa-migrations.py
+      - name: Apply exact guarded SQL only to disposable Supabase QA
+        if: github.event.head_commit.message == 'Run isolated Bondfire QA migrations and tests'
+        shell: bash
+        env:
+          BONDFIRE_QA_MIGRATION_PAT: ${{ secrets.BONDFIRE_QA_MIGRATION_PAT }}
+        run: python3 -u db/qa/apply-qa-migrations.py
+      - name: Check genuine Supabase Auth and PostgREST account isolation
+        shell: bash
+        env:
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.BONDFIRE_QA_PUBLISHABLE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.BONDFIRE_QA_SERVICE_KEY }}
+        run: python3 -u db/qa/supabase-hosted-qa.py
