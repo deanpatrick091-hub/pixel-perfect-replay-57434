@@ -1,0 +1,345 @@
+/** Isolated sandbox-only phased proof. No production URL, no actual market fixture creation.
+ * Prepare creates three disposable QA accounts with hosted sandbox sessions that an operator completes.
+ * Verify retrieves real Stripe sessions, invoices, events, and server-confirmed memberships; no fake receipt.
+ * Cleanup refuses to remove active sandbox subscriptions. A dashboard/portal operator cancels them first.
+ */
+import { afterAll, describe, expect, it } from "vitest";
+import { QA_LOCAL_ORIGIN } from "./qa-return.server";
+import { PLAN, PLAN_PRICE_IDS, RETURN_ORIGINS, STRIPE_API_VERSION, isTestKey, isPlanPrice, isStripeHostedUrl, pickSubscription, hasAccess } from "./core";
+const e=process.env, REF="kjzmiuhukwbnehpkazfj";
+const url="https://"+REF+".supabase.co";
+const phase=e["BONDFIRE_QA_STRIPE_PHASE"];
+const tag=e["BONDFIRE_QA_STRIPE_TAG"]??"";
+const key=e["STRIPE_TEST_SECRET_KEY"]??"";
+const apiKey=e["SUPABASE_SERVICE_ROLE_KEY"]??"";
+const qaPassword=phase==="auto" ? crypto.randomUUID()+"Qa"+crypto.randomUUID() : e["BONDFIRE_QA_SYNTHETIC_PASSWORD"]??"";
+const expected=Object.freeze([
+ {label:"gbp-paid",currency:"gbp" as const,invoice:500},
+ {label:"gbp-discount",currency:"gbp" as const,invoice:0},
+ {label:"usd-discount",currency:"usd" as const,invoice:0},
+]);
+const enabled=e["RUN_STRIPE_COMPLETED_QA"]==="1" && e["SUPABASE_URL"]===url && e["BONDFIRE_QA_CONFIRM"]===REF &&
+ /^(prepare|verify|cleanup|auto)$/.test(phase??"") && /^[a-z0-9]{6,20}$/.test(tag) && isTestKey(key) && key.startsWith("rk_test_") &&
+ apiKey.startsWith("sb_secret_") && (phase!=="auto"||Boolean(e["BONDFIRE_QA_PROMOTION_CODE"])) && !e["STRIPE_LIVE_SECRET_KEY"] && !e["STRIPE_LIVE_WEBHOOK_SECRET"] && !e["MARKET_ACCESS_TOKEN_SECRET"];
+type J=Record<string,unknown>;
+const list=(j:J)=>Array.isArray(j["data"])?j["data"] as J[]:[];
+const str=(v:unknown)=>typeof v==="string"?v:"";
+const md=(j:J)=>j["metadata"] as J|undefined;
+const eq=(got:unknown,expected:unknown,label:string)=>{if(got!==expected)throw Error("QA verification failed: "+label)};
+async function stripe(path:string,method:"GET"|"POST"|"DELETE"="GET",body?:URLSearchParams):Promise<J>{
+ if(!enabled||!path.startsWith("/"))throw Error("Stripe QA only");
+ const r=await fetch("https://api.stripe.com/v1"+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),
+ headers:{Authorization:"Bearer "+key,"Stripe-Version":STRIPE_API_VERSION,...(body?{"Content-Type":"application/x-www-form-urlencoded"}:{})},...(body?{body}:{} )});
+ if(!r.ok)throw Error("Sandbox Stripe HTTP "+r.status+" (response withheld)");
+ const j=await r.json() as J;
+ if(method==="DELETE" && /^\/customers\/cus_[a-zA-Z0-9]+$/.test(path)){eq(j["deleted"],true,"synthetic customer deletion");eq(j["id"],path.split("/").at(-1),"deleted synthetic customer identity");return j;}
+ if(j["object"]!=="list" && j["livemode"]!==false)throw Error("Non-test Stripe object rejected");
+ return j;
+}
+async function admin(path:string,method="GET",body?:J):Promise<{status:number;data:unknown}>{
+ if(!enabled||!path.startsWith("/auth/v1/")&&!path.startsWith("/rest/v1/")) throw Error("Supabase QA only");
+ const r=await fetch(url+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),headers:{apikey:apiKey,"Content-Type":"application/json",Prefer:"return=representation"},
+ ...(body?{body:JSON.stringify(body)}:{})});
+ if(!r.ok)throw Error("Isolated Supabase HTTP "+r.status+" (response withheld)");
+ const raw=await r.text();
+ return{status:r.status,data:raw?JSON.parse(raw):null};
+}
+async function rows(path:string):Promise<J[]>{const x=(await admin(path)).data; if(!Array.isArray(x))throw Error("QA expected rows"); return x as J[];}
+async function gate(){const r=await rows("/rest/v1/access_gate?select=billing_mode,members_only&id=eq.true");eq(r.length,1,"singleton gate");return r[0]!}
+async function setGate(mode:"disabled"|"test",membersOnly:boolean){await admin("/rest/v1/access_gate?id=eq.true","PATCH",{billing_mode:mode,members_only:membersOnly})}
+const mail=(label:string)=>`qa-bondfire-${tag}-${label}@example.com`;
+async function users(){const r=(await admin("/auth/v1/admin/users?page=1&per_page=1000")).data as J;return Array.isArray(r["users"])?r["users"] as J[]:[];}
+async function membership(uid:string){const r=await rows(`/rest/v1/memberships?select=*&mode=eq.test&user_id=eq.${uid}`);eq(r.length,1,"exact test membership");return r[0]!}
+async function customerOf(uid:string){
+ const m=await membership(uid);
+ const customer=str(m["stripe_customer_id"]);
+ if(!/^cus_[a-zA-Z0-9]+$/.test(customer))throw Error("Unexpected QA customer");
+ const c=await stripe("/customers/"+customer);
+ eq(md(c)?.["user_id"],uid,"Stripe customer owner");
+ return{customer,c};
+}
+async function prices(){for(const c of ["gbp","usd"] as const){
+ if(!isPlanPrice(await stripe("/prices/"+PLAN_PRICE_IDS.test[c]),c,"test"))throw Error("Exact sandbox plan price did not match");
+}}
+async function sessionList(customer:string){const j=await stripe("/checkout/sessions?customer="+customer+"&limit=100");eq(j["has_more"],false,"complete session list");return list(j)}
+async function cleanUser(uid:string, cancelSynthetic=false){
+ const r=await rows(`/rest/v1/memberships?select=stripe_customer_id&mode=eq.test&user_id=eq.${uid}`);
+ if(r.length){
+   const {customer}=await customerOf(uid);
+   const subs=await stripe("/subscriptions?customer="+customer+"&status=all&limit=100");
+   eq(subs["has_more"],false,"complete subscription list before cleanup");
+   if(list(subs).some(s=>s["livemode"]!==false||s["customer"]!==customer))throw Error("Unrelated subscription refused");
+   const active=list(subs).some(s=>!["canceled","incomplete_expired"].includes(str(s["status"])));
+   if(active&&!cancelSynthetic)throw Error("Cancel only the three identified sandbox subscriptions in Dashboard or portal first");
+   for(const s of await sessionList(customer)){
+     if(s["livemode"]!==false||s["customer"]!==customer)throw Error("Unrelated session refused");
+     if(s["status"]==="open")await stripe("/checkout/sessions/"+str(s["id"])+"/expire","POST");
+   }
+   // Customer deletion cancels associated *sandbox* subscriptions; only a synthetic customer whose
+   // server metadata was verified in customerOf() may be removed by the explicitly authorized auto test.
+   if(cancelSynthetic){await stripe("/customers/"+customer,"DELETE");}
+ }
+ for(const t of ["practice_fills","practice_positions","practice_accounts","practice_ledgers","memberships","paper_ledger","paper_fills","paper_orders","paper_positions","paper_accounts","user_settings","watchlist"])
+   await admin(`/rest/v1/${t}?user_id=eq.${uid}`,"DELETE");
+ await admin("/auth/v1/admin/users/"+uid,"DELETE");
+}
+
+type Browser=any; // local Playwright package loaded dynamically; never bundled into production code.
+let browser:Browser;
+const createdMarkets=new Set<string>();
+const localWorker="https://bondfire-market-worker.hostless.app";
+async function getBrowser(){
+ if(browser)return browser;
+ const mod=e["BONDFIRE_QA_PLAYWRIGHT_MODULE"]??"";
+ if(!mod.startsWith("/")||!mod.endsWith("/playwright/index.mjs"))throw Error("Expected locally installed Playwright module");
+ const {chromium}=await import(/* @vite-ignore */ mod);
+ browser=await chromium.launch({headless:true});
+ return browser;
+}
+async function visibleField(page:Browser,selectors:string,required=true){
+ for(let i=0;i<20;i++){
+  for(const frame of page.frames()){
+   const loc=frame.locator(selectors);
+   const n=await loc.count();
+   for(let j=0;j<n;j++)if(await loc.nth(j).isVisible())return loc.nth(j);
+  }
+  if(!required)return null;
+  await page.waitForTimeout(300);
+ }
+ throw Error("Required visible Stripe test form field unavailable (no bypass)");
+}
+async function visibleText(page:Browser,pattern:RegExp,required=true){
+ for(let i=0;i<20;i++){
+  const loc=page.getByText(pattern);
+  const n=await loc.count();
+  for(let j=0;j<n;j++)if(await loc.nth(j).isVisible())return loc.nth(j);
+  if(!required)return null;
+  await page.waitForTimeout(300);
+ }
+ throw Error("Required visible Stripe test control unavailable");
+}
+async function loginPage(email:string,pw:string,mobile=false){
+ const b=await getBrowser(); const context=await b.newContext(mobile?{viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:2}:{viewport:{width:1280,height:900}});
+ // This QA app has no heartbeat: explicitly fail if it attempts to send any QA token to production worker.
+ await context.route("https://pixel-perfect-market-worker.onrender.com/**",async(route:Browser)=>{await route.abort();});
+ await context.route("https://bondfire-market-worker.hostless.app/**",async(route:Browser)=>{await route.abort();});
+ const page=await context.newPage();
+ await page.goto(QA_LOCAL_ORIGIN+"/auth");
+ await page.getByRole("textbox",{name:"Email address"}).fill(email);
+ await page.getByLabel("Password",{exact:true}).fill(pw);
+ await page.getByRole("button",{name:"Sign in",exact:true}).click();
+ await page.waitForURL(QA_LOCAL_ORIGIN+"/",{timeout:45_000});
+ return{context,page};
+}
+async function completeHosted(checkout:string,email:string,pw:string,free:boolean,currency:"gbp"|"usd"){
+ if(!isStripeHostedUrl(checkout)||new URL(checkout).origin!=="https://checkout.stripe.com")throw Error("Refusing non-Stripe hosted Checkout");
+ const {context,page}=await loginPage(email,pw,true);
+ try{
+  await page.goto(checkout,{waitUntil:"domcontentloaded",timeout:60_000});
+  if(new URL(page.url()).origin!=="https://checkout.stripe.com")throw Error("Unexpected Checkout destination");
+  const emailField=await visibleField(page,'input[name="email"],input[type="email"]',false);
+  if(emailField&&!(await emailField.inputValue()))await emailField.fill(email);
+  if(free){
+   await (await visibleText(page,/^Add promotion code$/i)).click();
+   await (await visibleField(page,'input[name="promotionCode"],input[placeholder*="romotion"]')).fill(e["BONDFIRE_QA_PROMOTION_CODE"]!);
+   await page.getByRole("button",{name:"Apply",exact:true}).click();
+   // Do NOT enter any card or workaround required-card UI for the 100% promotion.
+   await page.waitForTimeout(1200);
+  } else {
+   let card=await visibleField(page,'input[name="cardNumber"],input#cardNumber,input[autocomplete="cc-number"]',false);
+   if(!card){const option=await visibleText(page,/^Card$/i,false);if(option)await option.click();card=await visibleField(page,'input[name="cardNumber"],input#cardNumber,input[autocomplete="cc-number"]');}
+   // Official Stripe sandbox test card. Never input live payment data.
+   await card.fill("4242424242424242");
+   await (await visibleField(page,'input[name="cardExpiry"],input#cardExpiry,input[autocomplete="cc-exp"]')).fill("1234");
+   await (await visibleField(page,'input[name="cardCvc"],input#cardCvc,input[autocomplete="cc-csc"]')).fill("123");
+  }
+  const country=await visibleField(page,'select[name="billingCountry"],select#billingCountry,select[autocomplete="country"]',false);
+  if(country)await country.selectOption(currency==="gbp"?"GB":"US");
+  const name=await visibleField(page,'input[name="billingName"],input#billingName,input[autocomplete="cc-name"],input[autocomplete="name"]',false);
+  if(name&&!(await name.inputValue()))await name.fill("Bondfire Sandbox QA");
+  const postcode=await visibleField(page,'input[name="billingPostalCode"],input#billingPostalCode,input[autocomplete="postal-code"]',false);
+  if(postcode&&!(await postcode.inputValue()))await postcode.fill(currency==="gbp"?"SW1A 1AA":"10001");
+  const submit=page.getByRole("button",{name:/^(Subscribe|Start subscription|Pay|Confirm subscription)/i}).first();
+  await submit.waitFor({state:"visible",timeout:30_000});
+  await submit.click(); // one submission only; no retries, no challenge bypass.
+  await page.waitForURL(QA_LOCAL_ORIGIN+"/membership?checkout=success",{timeout:90_000});
+  await page.getByText("Membership confirmed.",{exact:true}).waitFor({state:"visible",timeout:60_000});
+ }finally{await context.close()}
+}
+async function genuineWorkerMarket(){
+ const r=await fetch(localWorker+"/api/snapshot",{redirect:"error",signal:AbortSignal.timeout(15_000),headers:{accept:"application/json"}});
+ if(!r.ok)throw Error("Verified Hostless worker unavailable");
+ const snap=await r.json() as {markets:J[];reference:Record<string,J>};
+ const ref=snap.reference?.["SOL/USD"];
+ const now=Date.now(), goodTime=(v:unknown)=>typeof v==="number"&&v<=now+5000&&v>=now-25_000,
+ pos=(v:unknown)=>typeof v==="number"&&Number.isFinite(v)&&v>0;
+ if(!ref||!goodTime(ref["updatedAt"])||!pos(ref["price"])||ref["fresh"]!==true)throw Error("No genuine fresh SOL/USD reference; first fill not verified");
+ const m=snap.markets?.find(m=>{
+   const k=m["kind"]==="curve"?"curve":m["kind"]==="amm"?"pool":null;
+   return k&&m["chain"]==="solana"&&m["id"]===`solana:${k}:${m["address"]}`&&
+    /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(str(m["mint"]))&& /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(str(m["address"]))&&
+    m["status"]==="active"&&m["quoteCcy"]==="SOL"&&m["tradeFeed"]==="live"&&pos(m["priceQuote"])&&str(m["quoteModel"])&&goodTime(m["stateUpdatedAt"]);
+ });
+ if(!m)throw Error("No genuine fresh exact-market quote; first fill not verified");
+ const iso=(x:unknown)=>typeof x==="number"?new Date(x).toISOString():null;
+ // Copy the real verified worker state, not fake market data, into disposable QA DB only.
+ const market={id:m["id"],chain:m["chain"],kind:m["kind"],address:m["address"],mint:m["mint"],venue:m["venue"],quote_ccy:m["quoteCcy"],
+  symbol:m["symbol"],name:m["name"],status:m["status"],stage:m["stage"],quote_model:m["quoteModel"],price_quote:m["priceQuote"],reserve_quote:m["reserveQuote"],reserve_base:m["reserveBase"],
+  trade_feed:m["tradeFeed"],state_source:"hostless-read-only-qa",state_updated_at:iso(m["stateUpdatedAt"])};
+ await admin("/rest/v1/markets","POST",market);
+ createdMarkets.add(str(m["id"]));
+ await admin("/rest/v1/reference_prices","POST",{pair:"SOL/USD",price:ref["price"],source:ref["source"],updated_at:iso(ref["updatedAt"])});
+ return{marketId:str(m["id"]),mint:str(m["mint"]),symbol:str(m["symbol"])};
+}
+async function verifyGenuineFill(uid:string,email:string,pw:string){
+ const m=await genuineWorkerMarket();
+ const {placeAccountOrder}=await import("@/lib/practice/account.server");
+ const id="qa-real-"+crypto.randomUUID(), order={id,marketId:m.marketId,mint:m.mint,side:"buy" as const,amount:25,all:false};
+ const first=await placeAccountOrder(uid,order);
+ if(!first.ok)throw Error("Genuine worker exact-market paper order did not fill (no fabricated quote)");
+ eq(first.fill.marketId,m.marketId,"filled exact market");eq(first.fill.mint,m.mint,"filled exact mint");
+ const repeat=await placeAccountOrder(uid,order);
+ if(!repeat.ok||repeat.duplicate!==true)throw Error("Genuine order idempotency failed");
+ const pub=e["SUPABASE_PUBLISHABLE_KEY"]??"";
+ if(!pub.startsWith("sb_publishable_"))throw Error("QA publishable key missing");
+ for(let i=0;i<2;i++){
+   const auth=await fetch(url+"/auth/v1/token?grant_type=password",{method:"POST",headers:{apikey:pub,"Content-Type":"application/json"},body:JSON.stringify({email,password:pw}),redirect:"error"});
+   if(!auth.ok)throw Error("Independent QA Auth login failed");
+   const token=(await auth.json() as J)["access_token"];
+   const fill=await fetch(url+"/rest/v1/practice_fills?select=id,market_id,mint&id=eq."+id,{headers:{apikey:pub,Authorization:"Bearer "+str(token)},redirect:"error"});
+   const f=await fill.json() as J[];
+   if(!fill.ok||f.length!==1||f[0]?.["market_id"]!==m.marketId||f[0]?.["mint"]!==m.mint)throw Error("Independent signed-in device did not see exact fill");
+   const {context,page}=await loginPage(email,pw,i===0);
+   try{await page.goto(QA_LOCAL_ORIGIN+"/portfolio");await page.getByRole("heading",{name:"Practice portfolio",exact:true}).waitFor({timeout:60_000});
+     const fillTable=page.locator("section").filter({has:page.getByRole("heading",{name:"Practice fills",exact:true})});
+     await fillTable.getByRole("row").filter({hasText:m.symbol||m.mint.slice(0,6)}).filter({hasText:"Buy"}).waitFor({timeout:60_000});
+   } finally {await context.close()}
+ }
+ console.log("Genuine fresh exact Hostless market paper fill, idempotency and both independent mobile/desktop QA Portfolio views verified");
+}
+describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions (QA only)",()=>{
+ afterAll(async()=>{
+   if(phase!=="auto")return;
+   let clean=true;
+   try {if(browser)await browser.close();}catch{clean=false;}
+   // Close gate and disable billing before any cleanup.
+   try {await setGate("disabled",true);}catch{clean=false;}
+   for(const id of createdMarkets){try{await admin("/rest/v1/markets?id=eq."+encodeURIComponent(id),"DELETE");}catch{clean=false;}}
+   if(createdMarkets.size)try{await admin("/rest/v1/reference_prices?pair=eq.SOL%2FUSD","DELETE");}catch{clean=false;}
+   try{
+     const all=await users();
+     for(const x of expected){const u=all.find(u=>u["email"]===mail(x.label));if(u)try{await cleanUser(str(u["id"]),true)}catch{clean=false;}}
+     if((await users()).some(u=>expected.some(x=>u["email"]===mail(x.label))))clean=false;
+   }catch{clean=false;}
+   try {await setGate("disabled",false);}catch{clean=false;}
+   expect(clean).toBe(true);
+   console.log("Scoped auto QA cleanup complete; billing mode disabled and staged gate restored");
+ },180_000);
+ it.skipIf(phase!=="prepare"&&phase!=="auto")("prepare paid GBP + discounted GBP + discounted USD sessions with no URL or key logged",async()=>{
+  await prices();
+  const g=await gate();eq(g["billing_mode"],"disabled","fresh QA mode");eq(g["members_only"],false,"fresh QA gate");
+  eq((await users()).length,0,"no existing QA Auth users");
+  const pw=qaPassword;
+  if(pw.length<16)throw Error("Separate privately supplied QA-only strong test password required");
+  const created:string[]=[];
+  await setGate("test",true);
+  try{
+    const {createCheckout}=await import("./stripe.server");
+    for(const x of expected){
+      const email=mail(x.label);
+      const u=(await admin("/auth/v1/admin/users","POST",{email,password:pw,email_confirm:true})).data as J;
+      const uid=str(u["id"]); if(!/^[0-9a-f-]{36}$/i.test(uid))throw Error("Unexpected synthetic Auth UID");
+      created.push(uid);
+      const result=await createCheckout(uid,email,x.currency,phase==="auto"?QA_LOCAL_ORIGIN:RETURN_ORIGINS[3] as string);
+      if(!("url" in result)||!isStripeHostedUrl(result.url))throw Error("Sandbox hosted Checkout creation failed");
+      const {customer}=await customerOf(uid);
+      const sessions=(await sessionList(customer)).filter(s=>s["status"]==="open");
+      eq(sessions.length,1,"one exact open Checkout");
+      eq(sessions[0]?.["livemode"],false,"test Checkout");
+      eq(sessions[0]?.["client_reference_id"],uid,"account reference");
+      eq(sessions[0]?.["currency"],x.currency,"exact fixed currency");
+      eq(sessions[0]?.["amount_total"],PLAN.prices[x.currency].unitAmount,"undiscounted amount");
+      eq(sessions[0]?.["allow_promotion_codes"],true,"allow code in hosted Checkout");
+      eq(sessions[0]?.["payment_method_collection"],"if_required","card only if needed");
+      if(phase==="auto") {
+        eq(sessions[0]?.["success_url"],QA_LOCAL_ORIGIN+"/membership?checkout=success","safe exact QA return");
+        await completeHosted(result.url,email,pw,x.invoice===0,x.currency);
+        console.log("Completed hosted sandbox Checkout and returned to QA membership:",x.label);
+      } else console.log("Prepared synthetic QA email label:",email); // Never logs Checkout URL/session IDs.
+    }
+    // Deliberate pause: QA gate/test mode retained until completed and explicit cleanup; not production.
+  }catch(error){
+    for(const uid of created)try{await cleanUser(uid,phase==="auto")}catch{console.log("Synthetic QA cleanup incomplete; inspect isolated project only.")}
+    await setGate("disabled",false);
+    throw error;
+  }
+ },420_000);
+ it.skipIf(phase!=="verify"&&phase!=="auto")("verify actual completed sandbox checkouts, invoices, event proof, active membership and portal",async()=>{
+  await prices();const g=await gate();eq(g["billing_mode"],"test","test mode");eq(g["members_only"],true,"private QA gate");
+  const all=await users();
+  const {membershipView,createPortal}=await import("./stripe.server");
+  for(const x of expected){
+    const u=all.find(u=>u["email"]===mail(x.label));
+    if(!u)throw Error("Expected synthetic QA account not found for "+x.label);
+    const uid=str(u["id"]);const {customer}=await customerOf(uid);
+    const sessions=(await sessionList(customer)).filter(s=>s["status"]==="complete");
+    eq(sessions.length,1,"exact completed sandbox Checkout "+x.label);
+    const session=sessions[0]!;
+    eq(session["livemode"],false,"sandbox completed");
+    eq(session["currency"],x.currency,"exact completed currency");
+    eq(session["amount_total"],x.invoice,"actual charged test total");
+    eq(session["client_reference_id"],uid,"exact account identity");
+    if(x.invoice>0)eq(session["payment_status"],"paid","normal paid test");
+    else if(!["paid","no_payment_required"].includes(str(session["payment_status"])))throw Error("Zero-total not completed");
+    const subId=str(session["subscription"]);
+    if(!/^sub_[a-zA-Z0-9]+$/.test(subId))throw Error("Exact linked subscription missing");
+    const sub=await stripe("/subscriptions/"+subId+"?expand[]=discounts");
+    const selected=pickSubscription([sub],uid,customer,"test");
+    if(!selected||!hasAccess({status:selected.status,currentPeriodEnd:selected.currentPeriodEnd}))throw Error("Test subscription not active");
+    eq(selected.currency,x.currency,"exact plan currency");
+    if(x.invoice===0){
+      const discounts=[sub["discount"],...(Array.isArray(sub["discounts"])?sub["discounts"]:[])].filter(v=>v&&typeof v==="object") as J[];
+      const forever=discounts.some(d=>{
+        const c=d["coupon"] as J|undefined;
+        return c?.["id"]==="b58RQeOP"&&c["duration"]==="forever"&&c["percent_off"]===100;
+      });
+      if(!forever)throw Error("Expected exact forever coupon not confirmed");
+    }
+    const invoices=await stripe("/invoices?customer="+customer+"&subscription="+subId+"&limit=10");
+    const initial=list(invoices).find(v=>v["billing_reason"]==="subscription_create");
+    if(!initial)throw Error("Actual initial invoice missing");
+    eq(initial["livemode"],false,"sandbox invoice");
+    eq(initial["status"],"paid","completed invoice");
+    eq(initial["amount_paid"],x.invoice,"actual paid or zero invoice");
+    const next=await stripe("/invoices/upcoming?customer="+customer+"&subscription="+subId);
+    eq(next["currency"],x.currency,"next invoice currency");
+    eq(next["amount_due"],x.invoice,"next invoice amount");
+    const events=await stripe("/events?type=checkout.session.completed&limit=100&created[gte]="+Number(session["created"]??0));
+    const ev=list(events).find(v=>((v["data"] as J|undefined)?.["object"] as J|undefined)?.["id"]===session["id"]);
+    if(!ev)throw Error("Actual completed Checkout event not found");
+    const actual=await stripe("/events/"+str(ev["id"]));
+    eq(actual["livemode"],false,"real sandbox event retrieved");
+    eq(actual["type"],"checkout.session.completed","exact real event type");
+    let processed:J[]=[];
+    for(let attempt=0;attempt<30;attempt++){processed=await rows("/rest/v1/stripe_events?select=id,processed_at&mode=eq.test&id=eq."+str(actual["id"]));if(processed[0]?.["processed_at"]||phase!=="auto")break;await new Promise(r=>setTimeout(r,1000));}
+    if(phase==="auto"&&!processed[0]?.["processed_at"])throw Error("Actual signed Stripe CLI event delivery was not confirmed");
+    console.log("Actual signed delivery "+x.label+": "+(processed[0]?.["processed_at"]?"processed":"not yet verified"));
+    const view=await membershipView(uid,await rows(`/rest/v1/memberships?select=mode,status,currency,current_period_end,cancel_at_period_end&user_id=eq.${uid}`) as never,true);
+    eq(view.active,true,"server confirmed active membership");eq(view.mode,"test","sandbox entitlement");
+    const p=await createPortal(uid,phase==="auto"?QA_LOCAL_ORIGIN:RETURN_ORIGINS[3] as string);
+    if(!("url" in p)||!isStripeHostedUrl(p.url))throw Error("Sandbox portal link unavailable");
+    console.log("Verified actual sandbox Checkout + invoice + next invoice + event + active membership + portal:",x.label);
+    if(phase==="auto"&&x.label==="gbp-paid")await verifyGenuineFill(uid,mail(x.label),qaPassword);
+  }
+ },260_000);
+ it.skipIf(phase!=="cleanup")("remove only verified synthetic QA rows after operator cancels sandbox subscriptions",async()=>{
+  const all=await users();
+  for(const x of expected){
+    const u=all.find(u=>u["email"]===mail(x.label));
+    if(!u)continue;await cleanUser(str(u["id"]));
+  }
+  await setGate("disabled",false);
+  eq((await users()).length,0,"QA synthetic Auth accounts removed");
+  console.log("Cleanup restored disabled/staged-off isolated QA switch");
+ },180_000);
+});

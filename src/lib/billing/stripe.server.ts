@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { qaLocalReturnAllowed } from "./qa-return.server";
 import {
   BLOCKS_NEW_CHECKOUT, STRIPE_API_VERSION, checkoutIdempotencyKey, checkoutParams, hasAccess, isPlanPrice, isReusableSession,
   PLAN_PRICE_IDS, billingCredentials, checkoutConfigured, billingReturnAllowed, isStripeHostedUrl, parseBillingMode, pickSubscription, type BillingCredentials, type BillingMode, type PlanCurrency,
@@ -123,7 +124,7 @@ export async function createCheckout(userId: string, email: string | null, curre
   let ctx: BillingCredentials | null;
   try { ctx = await billingContext(); } catch { return { error: "unavailable" }; }
   if (!ctx || !checkoutConfigured(ctx)) return { error: "not_configured" };
-  if (!billingReturnAllowed(ctx.mode, origin)) return { error: "unavailable" };
+  if (!billingReturnAllowed(ctx.mode, origin) && !qaLocalReturnAllowed(ctx.mode, origin, process.env)) return { error: "unavailable" };
   const mode = ctx.mode;
   const token = crypto.randomUUID();
   let locked = false;
@@ -177,7 +178,7 @@ export async function createPortal(userId: string, origin: string): Promise<Bill
   let ctx: BillingCredentials | null;
   try { ctx = await billingContext(); } catch { return { error: "unavailable" }; }
   if (!ctx || !checkoutConfigured(ctx)) return { error: "not_configured" };
-  if (!billingReturnAllowed(ctx.mode, origin)) return { error: "unavailable" };
+  if (!billingReturnAllowed(ctx.mode, origin) && !qaLocalReturnAllowed(ctx.mode, origin, process.env)) return { error: "unavailable" };
   try {
     const row = await customerRow(userId, ctx.mode);
     if (!row) return { error: "no_customer" };

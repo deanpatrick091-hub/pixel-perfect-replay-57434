@@ -1,0 +1,125 @@
+name: Bondfire isolated Stripe sandbox QA
+on:
+  push:
+    branches:
+      - bondfire-membership-qa
+permissions:
+  contents: read
+concurrency:
+  group: bondfire-membership-qa-isolated-project
+  cancel-in-progress: false
+jobs:
+  stripe-sandbox-only:
+    if: >-
+      github.repository == 'deanpatrick091-hub/pixel-perfect-replay-57434' &&
+      github.ref == 'refs/heads/bondfire-membership-qa' &&
+      github.event_name == 'push' &&
+      github.event.head_commit.message == 'Run isolated Bondfire Stripe sandbox checks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: bondfire-membership-qa
+    env:
+      SUPABASE_URL: https://kjzmiuhukwbnehpkazfj.supabase.co
+      BONDFIRE_QA_CONFIRM: kjzmiuhukwbnehpkazfj
+      BONDFIRE_QA_EXPECTED_SHA: ${{ vars.BONDFIRE_QA_EXPECTED_SHA }}
+    steps:
+      - name: Prove exact authorized revision without secrets
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = "deanpatrick091-hub/pixel-perfect-replay-57434"
+          test "$GITHUB_REF" = "refs/heads/bondfire-membership-qa"
+          test -n "$BONDFIRE_QA_EXPECTED_SHA"
+          test "$GITHUB_SHA" = "$BONDFIRE_QA_EXPECTED_SHA"
+      - name: Check out exact commit without persistent credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify test-only source and install dependencies before credentials
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' 'a711fe2c9d32f9569023a180616ee0194021ba4b179af6e49228fc89869de3bd' 'src/lib/billing/stripe-completed-checkout.qa.test.ts' | sha256sum -c
+          printf '%s  %s\n' 'f442d1c9747bc2740f797fc300c26080d5155eee9308f79f01396f7274691dc8' 'src/lib/billing/qa-return.server.ts' | sha256sum -c
+          printf '%s  %s\n' 'adbb944556e25586b3244cf7222e9a840386eb1132ed601e01c0cfe6aefb62f4' 'src/lib/billing/qa-return.test.ts' | sha256sum -c
+          printf '%s  %s\n' '069688b8ac277d5f287c2969c55f22695ed5b0032db3fe72c569a206980fcbe6' 'src/lib/billing/stripe.server.ts' | sha256sum -c
+          printf '%s  %s\n' 'd97bea2d2d99e77e4b51432fb2906cbd549e51d3ced516fe125164f3685d4b1c' 'src/lib/billing.functions.ts' | sha256sum -c
+          npx --yes bun@1.3.14 install --frozen-lockfile
+          ./node_modules/.bin/tsc --noEmit
+          npm install --prefix "$RUNNER_TEMP/bondfire-qa-browser" --no-audit --no-fund playwright@1.66.1
+          "$RUNNER_TEMP/bondfire-qa-browser/node_modules/.bin/playwright" install --with-deps chromium
+          npm install --prefix "$RUNNER_TEMP/bondfire-qa-cli" --no-audit --no-fund @stripe/cli@1.57.0
+      - name: Build exact QA-only Node application
+        shell: bash
+        env:
+          VITE_SUPABASE_URL: https://kjzmiuhukwbnehpkazfj.supabase.co
+          VITE_SUPABASE_PROJECT_ID: kjzmiuhukwbnehpkazfj
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.BONDFIRE_QA_PUBLISHABLE_KEY }}
+          NITRO_PRESET: node-server
+        run: |
+          set -eu
+          npm run build
+          test -f .output/server/index.mjs
+      - name: Complete actual Stripe sandbox Checkouts and verify app and signed webhook
+        shell: bash
+        env:
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.BONDFIRE_QA_PUBLISHABLE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.BONDFIRE_QA_SERVICE_KEY }}
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.BONDFIRE_QA_STRIPE_TEST_KEY }}
+          BONDFIRE_QA_PROMOTION_CODE: ${{ secrets.BONDFIRE_QA_PROMOTION_CODE }}
+          RUN_STRIPE_COMPLETED_QA: '1'
+          BONDFIRE_QA_STRIPE_PHASE: auto
+        run: |
+          set -eu
+          umask 077
+          python3 - <<'PYCODE'
+          import os
+          assert os.environ.get("STRIPE_TEST_SECRET_KEY","").startswith("rk_test_"), "Restricted Stripe sandbox key required"
+          assert os.environ.get("SUPABASE_SERVICE_ROLE_KEY","").startswith("sb_secret_"), "Dedicated QA service key required"
+          assert os.environ.get("SUPABASE_PUBLISHABLE_KEY","").startswith("sb_publishable_"), "QA browser key required"
+          assert bool(os.environ.get("BONDFIRE_QA_PROMOTION_CODE")), "Private QA promo code required"
+          assert not any(os.environ.get(k) for k in ("STRIPE_LIVE_SECRET_KEY","STRIPE_LIVE_WEBHOOK_SECRET","MARKET_ACCESS_TOKEN_SECRET")), "Live credentials refused"
+          PYCODE
+          tmp=$(mktemp -d)
+          trap 'test -z "${server_pid:-}" || kill "$server_pid" 2>/dev/null || true; test -z "${cli_pid:-}" || kill "$cli_pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+          export BONDFIRE_QA_STRIPE_TAG="run${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
+          export BONDFIRE_QA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/bondfire-qa-browser/node_modules/playwright/index.mjs"
+          export MARKET_ACCESS_TOKEN_SECRET_TEST="$(openssl rand -hex 32)"
+          printf '::add-mask::%s\n' "$MARKET_ACCESS_TOKEN_SECRET_TEST"
+          export STRIPE_API_KEY="$STRIPE_TEST_SECRET_KEY"
+          "$RUNNER_TEMP/bondfire-qa-cli/node_modules/.bin/stripe" listen --events checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid,invoice.payment_failed --forward-to http://127.0.0.1:18182/api/public/stripe-webhook >"$tmp/stripe.log" 2>&1 &
+          cli_pid=$!
+          signing=''
+          for attempt in $(seq 1 45); do
+            signing=$(grep -Eo 'whsec_[A-Za-z0-9]+' "$tmp/stripe.log" | head -1 || true)
+            test -z "$signing" || break
+            kill -0 "$cli_pid" 2>/dev/null || break
+            sleep 1
+          done
+          test -n "$signing" || { echo "Sandbox signed-event listener unavailable. Private logs withheld."; exit 1; }
+          printf '::add-mask::%s\n' "$signing"
+          export STRIPE_TEST_WEBHOOK_SECRET="$signing"
+          unset STRIPE_API_KEY signing
+          HOST=127.0.0.1 PORT=18182 node .output/server/index.mjs >"$tmp/server.log" 2>&1 &
+          server_pid=$!
+          for attempt in $(seq 1 45); do
+            curl -fsS http://127.0.0.1:18182/auth > /dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18182/auth >/dev/null
+          rc=0
+          ./node_modules/.bin/vitest run src/lib/billing/stripe-completed-checkout.qa.test.ts --reporter=default --reporter=json --outputFile="$tmp/report.json" >"$tmp/raw.log" 2>&1 || rc=$?
+          grep -E '^(Completed hosted sandbox Checkout and returned to QA membership: (gbp-paid|gbp-discount|usd-discount)|Actual signed delivery (gbp-paid|gbp-discount|usd-discount): processed|Verified actual sandbox Checkout [+] invoice [+] next invoice [+] event [+] active membership [+] portal: (gbp-paid|gbp-discount|usd-discount)|Genuine fresh exact Hostless market paper fill, idempotency and both independent mobile/desktop QA Portfolio views verified|Scoped auto QA cleanup complete; billing mode disabled and staged gate restored)$' "$tmp/raw.log" || true
+          python3 - "$tmp/report.json" "$rc" <<'PYCODE'
+          import json,pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          if not p.exists(): sys.exit("Sandbox tests did not produce a summary. Raw logs withheld.")
+          r=json.loads(p.read_text())
+          n=r.get("numPassedTests",0); fail=r.get("numFailedTests",0); pending=r.get("numPendingTests",0)
+          print("Actual hosted sandbox QA:",n,"passed,",fail,"failed,",pending,"skipped")
+          for f in r.get("testResults",[]):
+              for t in f.get("assertionResults",[]): print(t.get("status","unknown"),t.get("title","")[:180])
+          if n!=2 or fail or int(sys.argv[2])!=0: sys.exit("Sandbox integration incomplete; verify isolated cleanup before any retry. No secret or raw API response printed.")
+          PYCODE
