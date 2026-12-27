@@ -10,31 +10,35 @@ import { PLAN, PLAN_PRICE_IDS, RETURN_ORIGINS, STRIPE_API_VERSION, isTestKey, is
 const e=process.env, REF="kjzmiuhukwbnehpkazfj";
 const url="https://"+REF+".supabase.co";
 const phase=e["BONDFIRE_QA_STRIPE_PHASE"];
-const runtime=phase==="auto"||phase==="operator";
+const lifecycle=phase==="lifecycle";
+const operatorMode=phase==="operator"||lifecycle;
+const runtime=phase==="auto"||operatorMode;
 const tag=e["BONDFIRE_QA_STRIPE_TAG"]??"";
 const key=e["STRIPE_TEST_SECRET_KEY"]??"";
 const apiKey=e["SUPABASE_SERVICE_ROLE_KEY"]??"";
 const qaPassword=runtime ? crypto.randomUUID()+"Qa!9" : e["BONDFIRE_QA_SYNTHETIC_PASSWORD"]??"";
-const expected=Object.freeze([
+const expected=Object.freeze((lifecycle ? [
+ {label:"gbp-discount",currency:"gbp" as const,invoice:0},
+] : [
  {label:"gbp-paid",currency:"gbp" as const,invoice:500},
  {label:"gbp-discount",currency:"gbp" as const,invoice:0},
  {label:"usd-discount",currency:"usd" as const,invoice:0},
-]);
+]));
 const enabled=e["RUN_STRIPE_COMPLETED_QA"]==="1" && e["SUPABASE_URL"]===url && e["BONDFIRE_QA_CONFIRM"]===REF &&
- /^(prepare|verify|cleanup|auto|operator)$/.test(phase??"") && /^[a-z0-9]{6,20}$/.test(tag) && isTestKey(key) &&
+ /^(prepare|verify|cleanup|auto|operator|lifecycle)$/.test(phase??"") && /^[a-z0-9]{6,20}$/.test(tag) && isTestKey(key) &&
  apiKey.startsWith("sb_secret_") && (!runtime||Boolean(e["BONDFIRE_QA_PROMOTION_CODE"])) && !e["STRIPE_LIVE_SECRET_KEY"] && !e["STRIPE_LIVE_WEBHOOK_SECRET"] && !e["MARKET_ACCESS_TOKEN_SECRET"];
 type J=Record<string,unknown>;
 const list=(j:J)=>Array.isArray(j["data"])?j["data"] as J[]:[];
 const str=(v:unknown)=>typeof v==="string"?v:"";
 const md=(j:J)=>j["metadata"] as J|undefined;
 const eq=(got:unknown,expected:unknown,label:string)=>{if(got!==expected)throw Error("QA verification failed: "+label)};
-async function stripe(path:string,method:"GET"|"POST"|"DELETE"="GET",body?:URLSearchParams):Promise<J>{
- if(!enabled||!path.startsWith("/"))throw Error("Stripe QA only");
+async function stripe(path:string,method:"GET"|"POST"|"DELETE"="GET",body?:URLSearchParams,version=STRIPE_API_VERSION):Promise<J>{
+ if(!enabled||!path.startsWith("/")||(version!==STRIPE_API_VERSION&&(!lifecycle||version!=="2026-12-16.endive"||!path.startsWith("/test_helpers/test_clocks"))))throw Error("Stripe QA only");
  const r=await fetch("https://api.stripe.com/v1"+path,{method,redirect:"error",signal:AbortSignal.timeout(15000),
- headers:{Authorization:"Bearer "+key,"Stripe-Version":STRIPE_API_VERSION,...(body?{"Content-Type":"application/x-www-form-urlencoded"}:{})},...(body?{body}:{} )});
+ headers:{Authorization:"Bearer "+key,"Stripe-Version":version,...(body?{"Content-Type":"application/x-www-form-urlencoded"}:{})},...(body?{body}:{} )});
  if(!r.ok)throw Error("Sandbox Stripe HTTP "+r.status+" (response withheld)");
  const j=await r.json() as J;
- if(method==="DELETE" && /^\/customers\/cus_[a-zA-Z0-9]+$/.test(path)){eq(j["deleted"],true,"synthetic customer deletion");eq(j["id"],path.split("/").at(-1),"deleted synthetic customer identity");return j;}
+ if(method==="DELETE" && (/^\/customers\/cus_[a-zA-Z0-9]+$/.test(path)||(lifecycle&&/^\/test_helpers\/test_clocks\/clock_[a-zA-Z0-9]+$/.test(path)))){eq(j["deleted"],true,"synthetic customer deletion");eq(j["id"],path.split("/").at(-1),"deleted synthetic customer identity");return j;}
  if(j["object"]!=="list" && j["livemode"]!==false)throw Error("Non-test Stripe object rejected");
  return j;
 }
@@ -70,9 +74,9 @@ async function prices(){for(const c of ["gbp","usd"] as const){
  if(!isPlanPrice(await stripe("/prices/"+PLAN_PRICE_IDS.test[c]),c,"test"))throw Error("Exact sandbox plan price did not match");
 }}
 async function sessionList(customer:string){const j=await stripe("/checkout/sessions?customer="+customer+"&limit=100");eq(j["has_more"],false,"complete session list");return list(j)}
-async function cleanUser(uid:string, cancelSynthetic=false){
+async function cleanUser(uid:string, cancelSynthetic=false,stripeAlreadyDeleted=false){
  const r=await rows(`/rest/v1/memberships?select=stripe_customer_id&mode=eq.test&user_id=eq.${uid}`);
- if(r.length){
+ if(r.length&&!stripeAlreadyDeleted){
    const {customer}=await customerOf(uid);
    const subs=await stripe("/subscriptions?customer="+customer+"&status=all&limit=100");
    eq(subs["has_more"],false,"complete subscription list before cleanup");
@@ -98,17 +102,18 @@ let qaGateEntered=false;
 let qaPrepared=false;
 const createdMarkets=new Set<string>();
 const operatorSessions:{label:string;sessionId:string;customer:string}[]=[];
+let clockId:string|null=null, clockUid:string|null=null, clockCustomer:string|null=null;
 function operatorNote(label:string){
  // Status file contains only allowlisted synthetic phase labels, never session URL/ID, email or secret.
  const path=e["BONDFIRE_QA_STATUS_FILE"]??"";
- if(phase!=="operator"||!path.startsWith("/")||!path.endsWith("/operator-status.txt"))return;
- if(!/^(?:READY (?:gbp-paid|gbp-discount|usd-discount)|WAITING FOR ALL THREE|COMPLETED (?:gbp-paid|gbp-discount|usd-discount)|OPERATOR DEADLINE)$/.test(label))throw Error("Invalid operator status label");
+ if(!operatorMode||!path.startsWith("/")||!path.endsWith("/operator-status.txt"))return;
+ if(!/^(?:READY (?:gbp-paid|gbp-discount|usd-discount)|WAITING FOR ALL THREE|WAITING FOR CHECKOUT|COMPLETED (?:gbp-paid|gbp-discount|usd-discount)|OPERATOR DEADLINE|LIFECYCLE ACTIVE|CLOCK ATTACHED|RENEWAL VERIFIED|RENEWAL NOT TESTED|PORTAL READY|CANCELLATION SCHEDULED|CANCELLATION VERIFIED|CANCELLATION DEADLINE)$/.test(label))throw Error("Invalid operator status label");
  appendFileSync(path,label+"\n",{encoding:"utf8",mode:0o600});
 }
 async function waitForOperator(){
- if(phase!=="operator")throw Error("Operator-assisted mode required");
- eq(operatorSessions.length,3,"exact operator session count");
- operatorNote("WAITING FOR ALL THREE");
+ if(!operatorMode)throw Error("Operator-assisted mode required");
+ eq(operatorSessions.length,lifecycle?1:3,"exact operator session count");
+ operatorNote(lifecycle?"WAITING FOR CHECKOUT":"WAITING FOR ALL THREE");
  const completed=new Set<string>(),deadline=Date.now()+8*60_000;
  while(Date.now()<deadline){
    for(const entry of operatorSessions){
@@ -118,7 +123,7 @@ async function waitForOperator(){
      if(session["status"]==="expired")throw Error("Operator sandbox session expired");
      if(session["status"]==="complete"){completed.add(entry.label);operatorNote("COMPLETED "+entry.label);}
    }
-   if(completed.size===3)return;
+   if(completed.size===operatorSessions.length)return;
    await new Promise(r=>setTimeout(r,5000));
  }
  operatorNote("OPERATOR DEADLINE");
@@ -242,6 +247,111 @@ async function genuineWorkerMarket(){
  await admin("/rest/v1/reference_prices","POST",{pair:"SOL/USD",price:ref["price"],source:ref["source"],updated_at:iso(ref["updatedAt"])});
  return{marketId:str(m["id"]),mint:str(m["mint"]),symbol:str(m["symbol"])};
 }
+
+const CLOCK_API="2026-12-16.endive";
+async function exactSignedEvent(type:string,objectId:string,predicate:(v:J)=>boolean=()=>true){
+ for(let i=0;i<35;i++){
+  const events=await stripe("/events?type="+encodeURIComponent(type)+"&limit=100");
+  const event=list(events).find(x=>{const o=((x["data"] as J|undefined)?.["object"] as J|undefined);return x["livemode"]===false&&o?.["id"]===objectId&&predicate(o)});
+  if(event){
+   const actual=await stripe("/events/"+str(event["id"]));
+   eq(actual["type"],type,"lifecycle exact event type");
+   const processed=await rows("/rest/v1/stripe_events?select=id,processed_at&mode=eq.test&id=eq."+str(actual["id"]));
+   if(processed[0]?.["processed_at"])return;
+  }
+  await new Promise(r=>setTimeout(r,1500));
+ }
+ throw Error("Actual lifecycle signed event not processed");
+}
+async function clockWait(id:string){
+ for(let i=0;i<45;i++){
+  const c=await stripe("/test_helpers/test_clocks/"+id,"GET",undefined,CLOCK_API);
+  eq(c["id"],id,"exact synthetic clock identity");
+  if(c["status"]==="ready")return;
+  if(c["status"]==="internal_failure")throw Error("Sandbox test clock internal failure");
+  await new Promise(r=>setTimeout(r,2000));
+ }
+ throw Error("Sandbox test clock deadline reached");
+}
+async function advanceClock(target:number){
+ if(!clockId)throw Error("No verified sandbox test clock");
+ await stripe("/test_helpers/test_clocks/"+clockId+"/advance","POST",new URLSearchParams({frozen_time:String(target)}),CLOCK_API);
+ await clockWait(clockId);
+}
+async function lifecycleProof(uid:string,customer:string,subId:string,initialSub:J){
+ if(!lifecycle)throw Error("Isolated lifecycle mode required");
+ operatorNote("LIFECYCLE ACTIVE");
+ let sub=initialSub;
+ let period=Number(sub["current_period_end"]);
+ if(!Number.isInteger(period)||period<=Date.now()/1000)throw Error("Initial lifecycle period invalid");
+ // New documented Test Clock endpoint can attach to an existing exact synthetic customer.
+ try{
+  const clock=await stripe("/test_helpers/test_clocks","POST",new URLSearchParams({customer,frozen_time:String(Math.floor(Date.now()/1000)+60),name:"Bondfire isolated lifecycle "+tag}),CLOCK_API);
+  const id=str(clock["id"]);
+  if(!/^clock_[A-Za-z0-9]+$/.test(id))throw Error("Unexpected test clock identity");
+  clockId=id;clockUid=uid;clockCustomer=customer;
+  const c=await stripe("/customers/"+customer);
+  eq(c["test_clock"],clockId,"clock attached to exact synthetic customer");
+  eq(md(c)?.["user_id"],uid,"clock customer owner");
+  operatorNote("CLOCK ATTACHED");
+ }catch(error){
+  // Explicit 400 or 403 from attach may mean account/config unsupported; no additional scope requested.
+  if(clockId||!(error instanceof Error)||!/^Sandbox Stripe HTTP (400|403) /.test(error.message))throw error;
+  operatorNote("RENEWAL NOT TESTED");
+ }
+ if(clockId){
+  await advanceClock(period+2*3600);
+  const renewed=await stripe("/subscriptions/"+subId);
+  const renewedPeriod=Number(renewed["current_period_end"]);
+  eq(renewed["status"],"active","active after actual renewal");
+  if(!(renewedPeriod>period))throw Error("Actual renewal period did not advance");
+  let renewedInvoice:J|undefined;
+  for(let i=0;i<30;i++){const invoices=await stripe("/invoices?customer="+customer+"&subscription="+subId+"&limit=10");renewedInvoice=list(invoices).find(i=>i["billing_reason"]==="subscription_cycle"&&i["status"]==="paid");if(renewedInvoice)break;await new Promise(r=>setTimeout(r,2000));}
+  if(!renewedInvoice)throw Error("Actual renewal invoice missing");
+  eq(renewedInvoice["livemode"],false,"actual renewed invoice sandbox");
+  eq(renewedInvoice["amount_paid"],0,"actual renewed discounted invoice zero");
+  eq(renewedInvoice["currency"],"gbp","actual renewal currency");
+  await exactSignedEvent("invoice.paid",str(renewedInvoice["id"]));
+  const row=await membership(uid);
+  eq(Date.parse(str(row["current_period_end"])),renewedPeriod*1000,"webhook renewed database period");
+  sub=renewed;period=renewedPeriod;
+  operatorNote("RENEWAL VERIFIED");
+ }
+ const {createPortal,membershipView}=await import("./stripe.server");
+ const portal=await createPortal(uid,QA_LOCAL_ORIGIN);
+ if(!("url" in portal)||!isStripeHostedUrl(portal.url))throw Error("Sandbox lifecycle portal creation failed");
+ operatorNote("PORTAL READY");
+ let canceled:J|null=null;
+ const deadline=Date.now()+6*60_000;
+ while(Date.now()<deadline){
+  const v=await stripe("/subscriptions/"+subId);
+  if(v["status"]==="canceled"||v["cancel_at_period_end"]===true){canceled=v;break;}
+  await new Promise(r=>setTimeout(r,4000));
+ }
+ if(!canceled){operatorNote("CANCELLATION DEADLINE");throw Error("Operator portal cancellation deadline reached");}
+ if(canceled["status"]!=="canceled"){
+  await exactSignedEvent("customer.subscription.updated",subId,v=>v["cancel_at_period_end"]===true);
+  const row=await membership(uid);
+  eq(row["cancel_at_period_end"],true,"signed cancellation database flag");
+  const view=await membershipView(uid,[row as never],false);
+  eq(view.active,true,"scheduled cancellation keeps current access");
+  operatorNote("CANCELLATION SCHEDULED");
+  if(clockId){
+   await advanceClock(period+3600);
+   canceled=await stripe("/subscriptions/"+subId);
+   eq(canceled["status"],"canceled","actual end-of-period cancellation");
+  }
+ }
+ if(canceled["status"]==="canceled"){
+  await exactSignedEvent("customer.subscription.deleted",subId,v=>v["status"]==="canceled");
+  const row=await membership(uid);
+  eq(row["status"],"canceled","signed cancellation database status");
+  const view=await membershipView(uid,[row as never],false);
+  eq(view.active,false,"canceled membership denied");
+  operatorNote("CANCELLATION VERIFIED");
+ }
+}
+
 async function verifyGenuineFill(uid:string,email:string,pw:string){
  const m=await genuineWorkerMarket();
  const {placeAccountOrder}=await import("@/lib/practice/account.server");
@@ -279,7 +389,17 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
    if(createdMarkets.size)try{await admin("/rest/v1/reference_prices?pair=eq.SOL%2FUSD","DELETE");}catch{clean=false;}
    try{
      const all=await users();
-     for(const x of expected){const u=all.find(u=>u["email"]===mail(x.label));if(u)try{await cleanUser(str(u["id"]),true)}catch{clean=false;}}
+     let clockClean=false;
+     if(clockId&&clockUid&&clockCustomer){
+       try{
+         const c=await stripe("/customers/"+clockCustomer);
+         eq(c["test_clock"],clockId,"cleanup exact synthetic clock");
+         eq(md(c)?.["user_id"],clockUid,"cleanup exact owner");
+         await stripe("/test_helpers/test_clocks/"+clockId,"DELETE",undefined,CLOCK_API);
+         clockClean=true;
+       }catch{clean=false;}
+     }
+     for(const x of expected){const u=all.find(u=>u["email"]===mail(x.label));if(u)try{await cleanUser(str(u["id"]),true,clockClean&&str(u["id"])===clockUid)}catch{clean=false;}}
      if((await users()).some(u=>expected.some(x=>u["email"]===mail(x.label))))clean=false;
    }catch{clean=false;}
    try {await setGate("disabled",false);}catch{clean=false;}
@@ -332,7 +452,7 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
       eq(sessions[0]?.["payment_method_collection"],"if_required","card only if needed");
       if(runtime) {
         eq(sessions[0]?.["success_url"],QA_LOCAL_ORIGIN+"/membership?checkout=success","safe exact QA return");
-        if(phase==="operator"){
+        if(operatorMode){
           const sessionId=str(sessions[0]?.["id"]);
           if(!/^cs_test_[A-Za-z0-9]+$/.test(sessionId))throw Error("Exact operator test session id missing");
           operatorSessions.push({label:x.label,sessionId,customer});
@@ -343,7 +463,7 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
         }
       } else console.log("Prepared synthetic QA email label:",email); // Never logs Checkout URL/session IDs.
     }
-    if(phase==="operator")await waitForOperator();
+    if(operatorMode)await waitForOperator();
     qaPrepared=true;
     // Deliberate pause: QA gate/test mode retained until completed and explicit cleanup; not production.
   }catch(error){
@@ -406,13 +526,14 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
     console.log("Actual signed delivery "+x.label+": "+(processed[0]?.["processed_at"]?"processed":"not yet verified"));
     const view=await membershipView(uid,await rows(`/rest/v1/memberships?select=mode,status,currency,current_period_end,cancel_at_period_end&user_id=eq.${uid}`) as never,true);
     eq(view.active,true,"server confirmed active membership");eq(view.mode,"test","sandbox entitlement");
+    if(lifecycle){await lifecycleProof(uid,customer,subId,sub);continue;}
     const p=await createPortal(uid,runtime?QA_LOCAL_ORIGIN:RETURN_ORIGINS[3] as string);
     if(!("url" in p)||!isStripeHostedUrl(p.url))throw Error("Sandbox portal link unavailable");
     console.log("Verified actual sandbox Checkout + invoice + next invoice + event + active membership + portal:",x.label);
     if(runtime&&x.label==="gbp-paid")genuineOrderAccount={uid,email:mail(x.label)};
   }
   if(runtime&&genuineOrderAccount)await verifyGenuineFill(genuineOrderAccount.uid,genuineOrderAccount.email,qaPassword);
- },360_000);
+ },780_000);
  it.skipIf(phase!=="cleanup")("remove only verified synthetic QA rows after operator cancels sandbox subscriptions",async()=>{
   const all=await users();
   for(const x of expected){
