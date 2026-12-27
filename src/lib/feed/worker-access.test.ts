@@ -5,7 +5,7 @@ import { issueWorkerAccess, workerAccessFor, WORKER_ACCESS_TTL_S } from "@/lib/b
 import { FIXTURE_KEY, verifyWorkerToken } from "@/test/worker-token";
 import { hasWorkerAccess, isWorkerOrigin, setWorkerAccess, workerAccessToken, workerFetch } from "./worker-access";
 
-const WORKER = "https://pixel-perfect-market-worker.onrender.com";
+const WORKER = "https://bondfire-market-worker.hostless.app";
 afterEach(() => { setWorkerAccess(null); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("market-service pass: issuing", () => {
@@ -62,7 +62,9 @@ describe("market-service pass: where it may be sent", () => {
     urlWithSyntheticUserinfo.username = "fixture-user";
     urlWithSyntheticUserinfo.password = "fixture-only";
     for (const other of ["https://untrusted.example/api/snapshot", "https://api.dexscreener.com/latest/dex/pairs/solana/x", "https://dexscreener.com/solana/x",
-      "https://api.mainnet-beta.solana.com", `${WORKER}.evil.example/api/snapshot`, "http://pixel-perfect-market-worker.onrender.com/api/snapshot",
+      "https://api.mainnet-beta.solana.com", `${WORKER}.evil.example/api/snapshot`, "http://bondfire-market-worker.hostless.app/api/snapshot",
+      "https://pixel-perfect-market-worker.onrender.com/api/snapshot", "https://bondfire-market-worker.hostless.app.evil.example/api/snapshot",
+      "https://evil-bondfire-market-worker.hostless.app/api/snapshot", "https://example.com/bondfire-market-worker.hostless.app/api/snapshot", "https://bondfire-market-worker.hostless.app:444/api/snapshot",
       urlWithSyntheticUserinfo.href, "https://other-worker.onrender.com/api/snapshot", "not a url"]) {
       expect(isWorkerOrigin(other)).toBe(false);
       expect(workerAccessToken(other)).toBeNull();

@@ -44,7 +44,7 @@ describe("practice portfolio", () => {
     const mint = "DdXjuQjAHLeZRurBgQqdPZm8t6Asr7DxaYDcFVWLpump";
     const marketId = `solana:pool:${address}`;
     state.account = { ...account(), positions: { [mint]: { mint, marketId, symbol: "DEMO", qty: 10, costUsd: 90, lastFillUsd: 2 } } };
-    feed.workerUrl = "https://pixel-perfect-market-worker.onrender.com";
+    feed.workerUrl = "https://bondfire-market-worker.hostless.app";
     setWorkerAccess({ token: "portfolio-test-fixture", expiresAt: Date.now() + 60_000, userId: "fixture-user" });
     const f = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({
       source: "DexScreener", marketId, address, mint, quoteCcy: "SOL", priceUsd: 3, asOf: Date.now(),
@@ -55,7 +55,7 @@ describe("practice portfolio", () => {
     expect(screen.getByText("$9,930.00")).toBeInTheDocument();
     expect(screen.getByText("$9,900.00")).toBeInTheDocument();
     expect(screen.queryByText("Equity (est.)")).not.toBeInTheDocument();
-    const workerUrl = `https://pixel-perfect-market-worker.onrender.com/api/dex-stats?market=${encodeURIComponent(marketId)}`;
+    const workerUrl = `https://bondfire-market-worker.hostless.app/api/dex-stats?market=${encodeURIComponent(marketId)}`;
     await waitFor(() => expect(f).toHaveBeenCalledWith(workerUrl, expect.objectContaining({ credentials: "omit", redirect: "error" })));
     const workerRequest = f.mock.calls.find(([url]) => url === workerUrl);
     expect(new Headers(workerRequest?.[1]?.headers).get("Authorization")).toBe("Bearer portfolio-test-fixture");

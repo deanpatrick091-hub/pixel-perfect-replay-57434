@@ -1,4 +1,4 @@
-const WORKER_ORIGIN = "https://pixel-perfect-market-worker.onrender.com";
+const WORKER_ORIGIN = "https://bondfire-market-worker.hostless.app";
 export const ACCESS_PROTOCOL = "bondfire-member-v1";
 export type WorkerAccess = { token: string; expiresAt: number; userId: string };
 // Memory only: never written to storage, a cookie or a URL, and gone on reload.

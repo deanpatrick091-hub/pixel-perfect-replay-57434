@@ -9,7 +9,7 @@ vi.mock("@/lib/feed/client", () => ({ feed: { refreshMemberAccess: h.refresh, st
 import { RENEW_MS, useWorkerAccess } from "./use-worker-access";
 import { setWorkerAccess, workerAccessToken } from "@/lib/feed/worker-access";
 
-const URL = "https://pixel-perfect-market-worker.onrender.com/api/snapshot";
+const URL = "https://bondfire-market-worker.hostless.app/api/snapshot";
 const pass = (userId: string, token: string, ttl = 110_000) => ({ token, userId, expiresAt: Date.now() + ttl });
 const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 beforeEach(() => { vi.useFakeTimers(); h.user = { id: "user-a" }; h.issue.mockReset(); h.refresh.mockReset(); h.stop.mockReset(); });

@@ -6,7 +6,7 @@ import { ACCESS_PROTOCOL, setWorkerAccess } from "./worker-access";
 
 const stub = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: stub }));
-const WORKER = "https://pixel-perfect-market-worker.onrender.com";
+const WORKER = "https://bondfire-market-worker.hostless.app";
 const end = () => new Date(Date.now() + 86_400_000).toISOString();
 
 /** Stand-in for the service's socket: checks the pass the way the service does. */
@@ -60,7 +60,7 @@ describe("feed and the market-service pass", () => {
     const f = await start();
     expect(Socket.all).toHaveLength(1);
     const s = Socket.all[0] as Socket;
-    expect(s.url).toBe("wss://pixel-perfect-market-worker.onrender.com/ws");
+    expect(s.url).toBe("wss://bondfire-market-worker.hostless.app/ws");
     expect(s.protocols).toEqual([ACCESS_PROTOCOL, access.token]);
     expect((await verifyWorkerToken(s.protocols?.[1]))?.sub).toBe("user-a");
     for (const call of fetchMock.mock.calls) {
