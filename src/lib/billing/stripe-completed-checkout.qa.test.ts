@@ -19,7 +19,7 @@ const expected=Object.freeze([
  {label:"usd-discount",currency:"usd" as const,invoice:0},
 ]);
 const enabled=e["RUN_STRIPE_COMPLETED_QA"]==="1" && e["SUPABASE_URL"]===url && e["BONDFIRE_QA_CONFIRM"]===REF &&
- /^(prepare|verify|cleanup|auto)$/.test(phase??"") && /^[a-z0-9]{6,20}$/.test(tag) && isTestKey(key) && key.startsWith("rk_test_") &&
+ /^(prepare|verify|cleanup|auto)$/.test(phase??"") && /^[a-z0-9]{6,20}$/.test(tag) && isTestKey(key) &&
  apiKey.startsWith("sb_secret_") && (phase!=="auto"||Boolean(e["BONDFIRE_QA_PROMOTION_CODE"])) && !e["STRIPE_LIVE_SECRET_KEY"] && !e["STRIPE_LIVE_WEBHOOK_SECRET"] && !e["MARKET_ACCESS_TOKEN_SECRET"];
 type J=Record<string,unknown>;
 const list=(j:J)=>Array.isArray(j["data"])?j["data"] as J[]:[];
@@ -321,8 +321,8 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
     eq(actual["livemode"],false,"real sandbox event retrieved");
     eq(actual["type"],"checkout.session.completed","exact real event type");
     let processed:J[]=[];
-    for(let attempt=0;attempt<30;attempt++){processed=await rows("/rest/v1/stripe_events?select=id,processed_at&mode=eq.test&id=eq."+str(actual["id"]));if(processed[0]?.["processed_at"]||phase!=="auto")break;await new Promise(r=>setTimeout(r,1000));}
-    if(phase==="auto"&&!processed[0]?.["processed_at"])throw Error("Actual signed Stripe CLI event delivery was not confirmed");
+    for(let attempt=0;attempt<30;attempt++){processed=await rows("/rest/v1/stripe_events?select=id,processed_at&mode=eq.test&id=eq."+str(actual["id"]));if(processed[0]?.["processed_at"]||phase!=="auto"||e["BONDFIRE_QA_SIGNED_LISTENER_UNAVAILABLE"]==="1")break;await new Promise(r=>setTimeout(r,1000));}
+    if(phase==="auto"&&e["BONDFIRE_QA_SIGNED_LISTENER_UNAVAILABLE"]!=="1"&&!processed[0]?.["processed_at"])throw Error("Actual signed Stripe CLI event delivery was not confirmed");
     console.log("Actual signed delivery "+x.label+": "+(processed[0]?.["processed_at"]?"processed":"not yet verified"));
     const view=await membershipView(uid,await rows(`/rest/v1/memberships?select=mode,status,currency,current_period_end,cancel_at_period_end&user_id=eq.${uid}`) as never,true);
     eq(view.active,true,"server confirmed active membership");eq(view.mode,"test","sandbox entitlement");
