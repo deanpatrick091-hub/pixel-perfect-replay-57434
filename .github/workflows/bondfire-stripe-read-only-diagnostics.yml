@@ -5,9 +5,6 @@ on:
       - bondfire-membership-qa
 permissions:
   contents: read
-concurrency:
-  group: bondfire-membership-qa-isolated-project
-  cancel-in-progress: false
 jobs:
   read-only:
     if: >-
@@ -15,6 +12,9 @@ jobs:
       github.ref == 'refs/heads/bondfire-membership-qa' &&
       github.event_name == 'push' &&
       github.event.head_commit.message == 'Run isolated Bondfire read-only billing diagnostics'
+    concurrency:
+      group: bondfire-membership-qa-isolated-project-readonly
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: bondfire-membership-qa

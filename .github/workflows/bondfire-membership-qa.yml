@@ -5,9 +5,6 @@ on:
       - bondfire-membership-qa
 permissions:
   contents: read
-concurrency:
-  group: bondfire-membership-qa-isolated-project
-  cancel-in-progress: false
 jobs:
   isolated-qa:
     if: >-
@@ -16,6 +13,9 @@ jobs:
       github.event_name == 'push' &&
       (github.event.head_commit.message == 'Run isolated Bondfire QA migrations and tests' ||
        github.event.head_commit.message == 'Run isolated Bondfire QA tests only')
+    concurrency:
+      group: bondfire-membership-qa-isolated-project
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 12
     environment: bondfire-membership-qa

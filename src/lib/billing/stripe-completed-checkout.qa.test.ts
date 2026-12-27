@@ -48,7 +48,7 @@ async function rows(path:string):Promise<J[]>{const x=(await admin(path)).data; 
 async function gate(){const r=await rows("/rest/v1/access_gate?select=billing_mode,members_only&id=eq.true");eq(r.length,1,"singleton gate");return r[0]!}
 async function setGate(mode:"disabled"|"test",membersOnly:boolean){await admin("/rest/v1/access_gate?id=eq.true","PATCH",{billing_mode:mode,members_only:membersOnly})}
 const mail=(label:string)=>`qa-bondfire-${tag}-${label}@example.com`;
-async function users(){const r=(await admin("/auth/v1/admin/users?page=1&per_page=1000")).data as J;return Array.isArray(r["users"])?r["users"] as J[]:[];}
+async function users(){const r=(await admin("/auth/v1/admin/users?page=1&per_page=1000")).data as J;if(!Array.isArray(r["users"]))throw Error("QA Auth list schema mismatch");return r["users"] as J[];}
 async function membership(uid:string){const r=await rows(`/rest/v1/memberships?select=*&mode=eq.test&user_id=eq.${uid}`);eq(r.length,1,"exact test membership");return r[0]!}
 async function customerOf(uid:string){
  const m=await membership(uid);
@@ -86,6 +86,8 @@ async function cleanUser(uid:string, cancelSynthetic=false){
 
 type Browser=any; // local Playwright package loaded dynamically; never bundled into production code.
 let browser:Browser;
+let qaGateEntered=false;
+let qaPrepared=false;
 const createdMarkets=new Set<string>();
 const localWorker="https://bondfire-market-worker.hostless.app";
 async function getBrowser(){
@@ -219,7 +221,7 @@ async function verifyGenuineFill(uid:string,email:string,pw:string){
 }
 describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions (QA only)",()=>{
  afterAll(async()=>{
-   if(phase!=="auto")return;
+   if(phase!=="auto"||!qaGateEntered)return;
    let clean=true;
    try {if(browser)await browser.close();}catch{clean=false;}
    // Close gate and disable billing before any cleanup.
@@ -236,22 +238,40 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
    console.log("Scoped auto QA cleanup complete; billing mode disabled and staged gate restored");
  },180_000);
  it.skipIf(phase!=="prepare"&&phase!=="auto")("prepare paid GBP + discounted GBP + discounted USD sessions with no URL or key logged",async()=>{
+  console.log("QA stage: checking exact test prices");
   await prices();
+  console.log("QA stage: checking pristine isolated project");
   const g=await gate();eq(g["billing_mode"],"disabled","fresh QA mode");eq(g["members_only"],false,"fresh QA gate");
   eq((await users()).length,0,"no existing QA Auth users");
+  console.log("QA stage: isolated raw API reads passed");
+  const {billingContext,createCheckout}=await import("./stripe.server");
+  const disabledCtx=await billingContext();
+  eq(disabledCtx,null,"SDK confirms disabled billing mode");
+  console.log("QA stage: SDK disabled mode verified");
   const pw=qaPassword;
   if(pw.length<16)throw Error("Separate privately supplied QA-only strong test password required");
   const created:string[]=[];
+  qaGateEntered=true;
   await setGate("test",true);
+  console.log("QA stage: isolated test gate enabled");
   try{
-    const {createCheckout}=await import("./stripe.server");
+    const ctx=await billingContext();
+    eq(ctx?.mode,"test","SDK confirms test billing mode");
+    console.log("QA stage: SDK test mode verified");
     for(const x of expected){
       const email=mail(x.label);
+      console.log("QA stage: creating disposable QA Auth account");
       const u=(await admin("/auth/v1/admin/users","POST",{email,password:pw,email_confirm:true})).data as J;
       const uid=str(u["id"]); if(!/^[0-9a-f-]{36}$/i.test(uid))throw Error("Unexpected synthetic Auth UID");
       created.push(uid);
+      console.log("QA stage: disposable QA Auth account created");
+      console.log("QA stage: starting authorized test checkout");
       const result=await createCheckout(uid,email,x.currency,phase==="auto"?QA_LOCAL_ORIGIN:RETURN_ORIGINS[3] as string);
-      if(!("url" in result)||!isStripeHostedUrl(result.url))throw Error("Sandbox hosted Checkout creation failed");
+      if(!("url" in result)||!isStripeHostedUrl(result.url)){
+        const err="error" in result?result.error:"invalid_url";
+        throw Error("Sandbox hosted Checkout creation failed: "+err);
+      }
+      console.log("QA stage: sandbox hosted Checkout created");
       const {customer}=await customerOf(uid);
       const sessions=(await sessionList(customer)).filter(s=>s["status"]==="open");
       eq(sessions.length,1,"one exact open Checkout");
@@ -267,6 +287,7 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
         console.log("Completed hosted sandbox Checkout and returned to QA membership:",x.label);
       } else console.log("Prepared synthetic QA email label:",email); // Never logs Checkout URL/session IDs.
     }
+    qaPrepared=true;
     // Deliberate pause: QA gate/test mode retained until completed and explicit cleanup; not production.
   }catch(error){
     for(const uid of created)try{await cleanUser(uid,phase==="auto")}catch{console.log("Synthetic QA cleanup incomplete; inspect isolated project only.")}
@@ -275,6 +296,7 @@ describe.skipIf(!enabled)("Three real Stripe-hosted sandbox Checkout completions
   }
  },420_000);
  it.skipIf(phase!=="verify"&&phase!=="auto")("verify actual completed sandbox checkouts, invoices, event proof, active membership and portal",async()=>{
+  if(phase==="auto"&&!qaPrepared)throw Error("QA prepare stage incomplete; no further operation");
   await prices();const g=await gate();eq(g["billing_mode"],"test","test mode");eq(g["members_only"],true,"private QA gate");
   const all=await users();
   const {membershipView,createPortal}=await import("./stripe.server");

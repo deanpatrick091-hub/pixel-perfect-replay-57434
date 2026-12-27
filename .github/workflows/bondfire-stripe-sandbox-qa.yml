@@ -5,9 +5,6 @@ on:
       - bondfire-membership-qa
 permissions:
   contents: read
-concurrency:
-  group: bondfire-membership-qa-isolated-project
-  cancel-in-progress: false
 jobs:
   stripe-sandbox-only:
     if: >-
@@ -15,6 +12,9 @@ jobs:
       github.ref == 'refs/heads/bondfire-membership-qa' &&
       github.event_name == 'push' &&
       github.event.head_commit.message == 'Run isolated Bondfire Stripe sandbox checks'
+    concurrency:
+      group: bondfire-membership-qa-isolated-project
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: bondfire-membership-qa
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -eu
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          printf '%s  %s\n' '128f43bde01974eb5cc3e628b73f2140705c8f8640d1f969c6710205bd4bc6dc' 'src/lib/billing/stripe-completed-checkout.qa.test.ts' | sha256sum -c
+          printf '%s  %s\n' '731c7af3d71771a77e83a40f5b9170cdc30246af14c99fe0a529486bca704829' 'src/lib/billing/stripe-completed-checkout.qa.test.ts' | sha256sum -c
           printf '%s  %s\n' '57072085f6be674e0bb17f2ab84b6dd39424a7dfe8d152ddc5c718a77207886f' 'src/lib/billing/qa-return.server.ts' | sha256sum -c
           printf '%s  %s\n' '104a7dba58380224ebe858f3c3c577c42a57243480fa8095579fb9985195c585' 'src/lib/billing/qa-return.test.ts' | sha256sum -c
           printf '%s  %s\n' '069688b8ac277d5f287c2969c55f22695ed5b0032db3fe72c569a206980fcbe6' 'src/lib/billing/stripe.server.ts' | sha256sum -c
@@ -117,16 +117,42 @@ jobs:
           curl -fsS http://127.0.0.1:18182/auth >/dev/null
           rc=0
           ./node_modules/.bin/vitest run src/lib/billing/stripe-completed-checkout.qa.test.ts --reporter=default --reporter=json --outputFile="$tmp/report.json" >"$tmp/raw.log" 2>&1 || rc=$?
-          grep -E '^(Completed hosted sandbox Checkout and returned to QA membership: (gbp-paid|gbp-discount|usd-discount)|Actual signed delivery (gbp-paid|gbp-discount|usd-discount): processed|Verified actual sandbox Checkout [+] invoice [+] next invoice [+] event [+] active membership [+] portal: (gbp-paid|gbp-discount|usd-discount)|Genuine fresh exact Hostless market paper fill, idempotency and both independent mobile/desktop QA Portfolio views verified|Scoped auto QA cleanup complete; billing mode disabled and staged gate restored)$' "$tmp/raw.log" || true
+          grep -E '^(Completed hosted sandbox Checkout and returned to QA membership: (gbp-paid|gbp-discount|usd-discount)|Actual signed delivery (gbp-paid|gbp-discount|usd-discount): processed|Verified actual sandbox Checkout [+] invoice [+] next invoice [+] event [+] active membership [+] portal: (gbp-paid|gbp-discount|usd-discount)|Genuine fresh exact Hostless market paper fill, idempotency and both independent mobile/desktop QA Portfolio views verified|Scoped auto QA cleanup complete; billing mode disabled and staged gate restored|QA stage: (checking exact test prices|checking pristine isolated project|isolated raw API reads passed|SDK disabled mode verified|isolated test gate enabled|SDK test mode verified|creating disposable QA Auth account|disposable QA Auth account created|starting authorized test checkout|sandbox hosted Checkout created))$' "$tmp/raw.log" || true
           python3 - "$tmp/report.json" "$rc" <<'PYCODE'
-          import json,pathlib,sys
+          import json,pathlib,re,sys
           p=pathlib.Path(sys.argv[1])
           if not p.exists(): sys.exit("Sandbox tests did not produce a summary. Raw logs withheld.")
           r=json.loads(p.read_text())
           n=r.get("numPassedTests",0); fail=r.get("numFailedTests",0); pending=r.get("numPendingTests",0)
           print("Actual hosted sandbox QA:",n,"passed,",fail,"failed,",pending,"skipped")
           for f in r.get("testResults",[]):
-              for t in f.get("assertionResults",[]): print(t.get("status","unknown"),t.get("title","")[:180])
+              for t in f.get("assertionResults",[]):
+                  print(t.get("status","unknown"),t.get("title","")[:180])
+                  # Never emit raw exception, stack, URL, user ID, account detail or screenshot.
+                  for raw in t.get("failureMessages",[]):
+                      for pattern,label in [
+                          (r"Sandbox Stripe HTTP [0-9]{3}","Stripe sandbox API status"),
+                          (r"Isolated Supabase HTTP [0-9]{3}","isolated Supabase API status"),
+                          (r"Exact sandbox plan price did not match","exact plan price mismatch"),
+                          (r"QA verification failed: fresh QA (?:mode|gate)","QA switch not pristine"),
+                          (r"QA verification failed: no existing QA Auth users","QA project contains accounts"),
+                          (r"QA prepare stage incomplete; no further operation","preparation incomplete"),
+                          (r"QA verification failed: SDK confirms (?:disabled|test) billing mode","SDK mode mismatch"),
+                          (r"billing_mode_unavailable","SDK billing mode RPC unavailable"),
+                          (r"QA Auth list schema mismatch","unexpected Auth schema"),
+                          (r"Sandbox hosted Checkout creation failed: (?:not_configured|already_subscribed|no_customer|unavailable|invalid_url)","app Checkout returned safe error"),
+                          (r"Non-test Stripe object rejected","Stripe object mode mismatched"),
+                          (r"stripe_request_failed","application Stripe request failed"),
+                          (r"wrong_mode_refused","application rejected object mode"),
+                          (r"TimeoutError","browser operation timed out"),
+                          (r"Required visible Stripe test (?:form field|control) unavailable","hosted Checkout form control unavailable"),
+                          (r"Actual signed Stripe CLI event delivery was not confirmed","real signed event not processed"),
+                          (r"No genuine fresh","no fresh genuine worker data"),
+                          (r"Genuine worker exact-market paper order did not fill","actual market paper order refused")
+                      ]:
+                          m=re.search(pattern,raw)
+                          if m: print("QA diagnostic:",label, m.group(0))
+
           if n!=2 or fail or int(sys.argv[2])!=0: sys.exit("Sandbox integration incomplete; verify isolated cleanup before any retry. No secret or raw API response printed.")
           PYCODE
           test "${BONDFIRE_QA_SIGNED_LISTENER_UNAVAILABLE:-0}" = 0 || { echo "Full QA incomplete: signed webhook delivery unverified."; exit 1; }
