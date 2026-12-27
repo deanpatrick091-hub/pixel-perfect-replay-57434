@@ -4,7 +4,7 @@ import http from "node:http";
 import { gzip } from "node:zlib";
 import { WebSocketServer, WebSocket } from "ws";
 import { INTERVALS } from "../../src/lib/market/candles.ts";
-import { ACCESS_PROTOCOL, bearerToken, socketToken, verifyMemberAccess, memberGateRequired } from "./memberAccess.ts";
+import { ACCESS_PROTOCOL, bearerToken, socketToken, verifyMemberAccess, memberGateRequired, workerAccessConfiguration } from "./memberAccess.ts";
 import { config } from "./config.ts";
 import { readDexMarketStats } from "./dexMarketStats.ts";
 import { solUsd, solUsdFresh } from "./solusd.ts";
@@ -41,8 +41,11 @@ type Client = { ws: WebSocket; subject: string | null; accessExpiresAt: number; 
 
 export function startServer(store: Store, statusFn: () => Record<string, unknown>, onViewing: (ids: Set<string>) => void) {
   // Set exactly once during process startup. Staging compatibility must be explicit and have a configured signing key.
-  const signingKey = process.env.MARKET_ACCESS_TOKEN_SECRET;
-  const memberOnly = memberGateRequired(process.env.MARKET_ACCESS_MODE, signingKey);
+  const accessConfiguration = workerAccessConfiguration(process.env);
+  const signingKey = accessConfiguration.key;
+  const verifyAccess = (token: unknown) => verifyMemberAccess(token, signingKey, undefined, accessConfiguration.audience);
+  // Only a live deployment can enter the explicitly coordinated legacy compatibility window.
+  const memberOnly = accessConfiguration.mode !== "live" || memberGateRequired(process.env.MARKET_ACCESS_MODE, signingKey);
   const originAllowed = (origin: string) => config.allowedOrigins.includes(origin) || (!memberOnly && config.allowedOrigins.includes("*"));
   const cors = (req: http.IncomingMessage, res: http.ServerResponse) => {
     const origin = req.headers.origin;
@@ -53,10 +56,27 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       res.setHeader("access-control-allow-methods", "GET, OPTIONS");
     }
   };
-  const json = (req: http.IncomingMessage, res: http.ServerResponse, code: number, body: unknown) => {
+  const json = (req: http.IncomingMessage, res: http.ServerResponse, code: number, body: unknown, compressSnapshot = false) => {
     cors(req, res);
-    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" });
-    res.end(JSON.stringify(body));
+    const raw = JSON.stringify(body);
+    const headers = { "content-type": "application/json", "cache-control": "no-store" };
+    if (compressSnapshot) res.setHeader("vary", res.hasHeader("vary") ? "Origin, Accept-Encoding" : "Accept-Encoding");
+    const gzipAccepted = (req.headers["accept-encoding"] ?? "").split(",").some((encoding) =>
+      /^gzip(?:\s*;\s*q=(?:1(?:\.0+)?|0\.\d*[1-9]\d*))?$/i.test(encoding.trim()));
+    // Discovery snapshots can contain hundreds of repetitive JSON entries. This preserves all rows and their timestamps.
+    if (compressSnapshot && Buffer.byteLength(raw) >= 8192 && gzipAccepted) {
+      gzip(raw, { level: 3 }, (err, compressed) => {
+        if (res.destroyed) return;
+        if (err || compressed.length >= Buffer.byteLength(raw)) {
+          res.writeHead(code, headers); res.end(raw); return;
+        }
+        res.writeHead(code, { ...headers, "content-encoding": "gzip" });
+        res.end(compressed);
+      });
+      return;
+    }
+    res.writeHead(code, headers);
+    res.end(raw);
   };
 
   const archivedMarkets = createOnDemandChartMarkets({
@@ -82,12 +102,12 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
         return json(req, res, 403, { error: "origin not allowed" });
       cors(req, res); res.writeHead(204); res.end(); return;
     }
-    if (memberOnly && !verifyMemberAccess(bearerToken(req.headers.authorization), signingKey))
+    if (memberOnly && !verifyAccess(bearerToken(req.headers.authorization)))
       return json(req, res, 401, { error: "membership required" });
     if (p === "/status") return json(req, res, 200, { ...statusFn(), indexedMinutes: indexed.stats, canonicalChartLookup: canonicalCharts.stats });
     if (p === "/api/snapshot") {
       const list = [...store.markets.values()].sort((a, b) => b.launchedAt - a.launchedAt).slice(0, 600).map((m) => summary(store, m));
-      return json(req, res, 200, { seq: store.seq, reference: reference(), markets: list });
+      return json(req, res, 200, { seq: store.seq, reference: reference(), markets: list }, true);
     }
     if (p === "/api/search") {
       const q = u.searchParams.get("q") ?? "";
@@ -174,6 +194,10 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
   });
 
   const wss = new WebSocketServer({ server, path: "/ws", maxPayload: MAX_WS_MESSAGE_BYTES,
+    // Compress large discovery batches for supporting clients; keep small chart/ref updates uncompressed
+    // and disable retained compression contexts to bound CPU/memory and avoid cross-message side channels.
+    perMessageDeflate: { threshold: 4096, serverNoContextTakeover: true, clientNoContextTakeover: true,
+      zlibDeflateOptions: { level: 3, memLevel: 5 }, concurrencyLimit: 2 },
     handleProtocols: protocols => protocols.has(ACCESS_PROTOCOL) ? ACCESS_PROTOCOL : false });
   const clients = new Set<Client>();
   const viewing = () => {
@@ -188,7 +212,7 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       ws.close(1008, "origin not allowed");
       return;
     }
-    const access = verifyMemberAccess(socketToken(req.headers["sec-websocket-protocol"]), signingKey);
+    const access = verifyAccess(socketToken(req.headers["sec-websocket-protocol"]));
     if (!access && memberOnly) { ws.close(1008, "membership required"); return; }
     const c: Client = { ws, subject: access?.sub ?? null, accessExpiresAt: access ? access.exp * 1000 : Infinity, topics: new Set(), pending: new Map(), trades: [], charts: new Set() };
     clients.add(c);
@@ -198,7 +222,7 @@ export function startServer(store: Store, statusFn: () => Record<string, unknown
       let msg: unknown;
       try { msg = JSON.parse(raw.toString()); } catch { return; }
       if (msg && typeof msg === "object" && "op" in msg && msg.op === "auth") {
-        const next = verifyMemberAccess("token" in msg ? msg.token : undefined, signingKey);
+        const next = verifyAccess("token" in msg ? msg.token : undefined);
         if (!next || (c.subject !== null && next.sub !== c.subject) || Date.now() >= c.accessExpiresAt) {
           ws.close(1008, "membership required"); return;
         }

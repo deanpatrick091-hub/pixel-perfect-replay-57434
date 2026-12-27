@@ -12,6 +12,7 @@ import { historyStats } from "./history/index.ts";
 import { createHeliusCanary } from "./history/heliusCanary.ts";
 import { restoreMarkets } from "./restore.ts";
 import { pickDestination } from "./destination.ts";
+import { resolveMetadataImage } from "./metadataImage.ts";
 
 const store = new Store();
 const migrationRecovery = createMigrationRecovery({store,rpc,cooling:rpcCoolingDown,
@@ -65,18 +66,14 @@ function status() {
 
 // Token metadata URIs point to JSON; resolve the image field (best effort, bounded).
 let metaInFlight = 0;
-async function resolveImage(m: Market) {
-  const uri = m.imageUri;
-  if (!uri || !/^https?:\/\//.test(uri) || metaInFlight > 8) { if (uri && !/^https?:/.test(uri)) m.imageUri = null; return; }
+async function resolveImage(m: Market, uri: string | null) {
+  if (!uri || m.imageUri || metaInFlight >= 8) return;
   metaInFlight++;
   try {
-    const ctl = AbortSignal.timeout(4000);
-    const r = await fetch(uri, { signal: ctl });
-    const ct = r.headers.get("content-type") ?? "";
-    if (ct.startsWith("image/")) return;
-    const j: any = await r.json();
-    m.imageUri = typeof j?.image === "string" && /^https?:\/\//.test(j.image) ? j.image : null;
-  } catch { m.imageUri = null; } finally { metaInFlight--; store.markDirty(m.id); }
+    const image = await resolveMetadataImage(uri);
+    // Don't mutate a removed/replaced market or overwrite metadata already learned elsewhere.
+    if (image && store.markets.get(m.id) === m && !m.imageUri) { m.imageUri = image; store.markDirty(m.id); }
+  } finally { metaInFlight--; }
 }
 
 async function resolveDestination(curve: Market, attempt = 0) {
@@ -115,9 +112,9 @@ try {
 
 pump.start({
   onLaunch(l) {
-    const m = store.upsertLaunch(l, tradeSubsEnabled() ? "live" : "unavailable");
+    const m = store.upsertLaunch({ ...l, imageUri: null }, tradeSubsEnabled() ? "live" : "unavailable");
     subscribe(m.mint);
-    resolveImage(m);
+    void resolveImage(m, l.imageUri);
     if (!pump.isSubscribed(m.mint) && m.tradeFeed === "live") { m.tradeFeed = "unavailable"; store.markDirty(m.id); }
   },
   onSwap(s) { store.addSwap(s); },
