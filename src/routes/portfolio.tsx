@@ -10,6 +10,7 @@ import { fmtAge, fmtPrice, fmtQty, fmtUsd } from "@/lib/format";
 import { usePaperAccount } from "@/components/terminal/AppShell";
 import { PaperBadge } from "@/components/terminal/bits";
 import { PracticePortfolio } from "@/components/terminal/PracticePortfolio";
+import { useLocalPractice } from "@/lib/practice/local-store";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -54,7 +55,30 @@ function Portfolio() {
         <summary className="cursor-pointer px-3 py-2 text-sm font-semibold">Signed-in paper account</summary>
         {showHistory && <SignedInPortfolio />}
       </details>
+      <LocalPracticeHistory />
+      <p className="mt-3 text-xs text-muted-foreground"><Link to="/membership" className="underline hover:text-foreground">Manage membership and billing</Link></p>
     </div>
+  );
+}
+
+/** Read-only view of practice trades saved in this browser before accounts existed. Never merged or reset. */
+function LocalPracticeHistory() {
+  const { account, ready, failure } = useLocalPractice();
+  if (!ready || failure || !account.fills.length) return null;
+  return (
+    <details className="panel mt-3">
+      <summary className="cursor-pointer px-3 py-2 text-sm font-semibold">Earlier practice history in this browser</summary>
+      <div className="flex flex-col gap-2 p-3 text-xs">
+        <p className="text-muted-foreground">Saved only in this browser before membership. It is kept as it was, is not part of your account and can no longer be traded.</p>
+        <p>Virtual cash <span className="num font-semibold">{fmtUsd(account.cashUsd)}</span> · Realised P&L <span className="num font-semibold">{fmtUsd(account.realizedUsd)}</span> · {account.fills.length} fills</p>
+        <ul className="flex flex-col gap-1">
+          {account.fills.slice(0, 50).map(f => (
+            <li key={f.id} className="num text-muted-foreground">{new Date(f.time).toLocaleString()} · {f.side} {fmtQty(f.qty)} {f.symbol ?? f.mint.slice(0, 6)} @ {fmtPrice(f.priceUsd)}</li>
+          ))}
+        </ul>
+        {account.fills.length > 50 && <p className="text-muted-foreground">Showing the latest 50 of {account.fills.length}.</p>}
+      </div>
+    </details>
   );
 }
 

@@ -1,3 +1,4 @@
+import { ACCESS_PROTOCOL, workerAccessToken, workerFetch } from "./worker-access";
 import { useEffect, useSyncExternalStore } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { ServiceWaker, safeServiceUrl } from "./wake";
@@ -63,6 +64,9 @@ export class FeedClient {
   private chartListeners = new Map<string, Set<() => void>>();
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private staleTimer: ReturnType<typeof setInterval> | null = null;
+  private visibilityHandler: (() => void) | null = null;
   private backoff = 1000;
   private everConnected = false;
   private discoverGen = 0;
@@ -154,18 +158,46 @@ export class FeedClient {
     if (this.started || typeof window === "undefined") return;
     this.started = true;
     void this.discover();
-    setInterval(() => void this.discover(), 15_000);
+    this.heartbeatTimer = setInterval(() => void this.discover(), 15_000);
     // Waking only happens on a visible page; pause on hide, re-check on return.
-    document.addEventListener("visibilitychange", () => {
+    this.visibilityHandler = () => {
       if (this.isVisible()) void this.discover();
       else if (this.waker.state === "waking") { this.waker.cancel(); this.onWake(); }
-    });
-    setInterval(() => {
+    };
+    document.addEventListener("visibilitychange", this.visibilityHandler);
+    this.staleTimer = setInterval(() => {
       if (this.status === "connected" && Date.now() - this.lastMessageAt > STALE_AFTER_MS) {
         this.status = "stale";
         this.notify();
       }
     }, 2000);
+  }
+
+  /** Tear down member-only network activity after logout or membership revocation. */
+  stop() {
+    if (!this.started) return;
+    this.started = false;
+    this.discoverGen++;
+    this.tapeGeneration++;
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.staleTimer) clearInterval(this.staleTimer);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.visibilityHandler) document.removeEventListener("visibilitychange", this.visibilityHandler);
+    this.heartbeatTimer = this.staleTimer = this.reconnectTimer = null;
+    this.visibilityHandler = null;
+    this.waker.cancel();
+    const ws = this.ws; this.ws = null; ws?.close();
+    this.workerUrl = null;
+    this.markets.clear(); this.tapes.clear(); this.reference = null;
+    this.status = "checking"; this.everConnected = false;
+    this.wokenUrl = null; this.wakeFailedUrl = null;
+    this.notify();
+  }
+
+  refreshMemberAccess() {
+    const token = this.workerUrl ? workerAccessToken(this.workerUrl) : null;
+    if (token && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ op:"auth", token }));
+    else if (token && this.started && !this.ws && this.reachable()) this.connect();
   }
 
   /** User-triggered re-check: re-read the heartbeat and reconnect immediately. */
@@ -230,7 +262,10 @@ export class FeedClient {
     if (this.ws) { const old = this.ws; this.ws = null; old.close(); }
     if (this.status !== "setup") this.status = this.everConnected ? "reconnecting" : "connecting";
     const source = this.workerUrl;
-    const ws = new WebSocket(source.replace(/^http/, "ws") + "/ws");
+    const token = workerAccessToken(source);
+    // No pass for this exact service address: nothing is sent, and the page says so instead of "connecting".
+    if (!token) { this.setup("offline", "Member access to the market service isn’t available right now, so live market data is paused."); this.notify(); return; }
+    const ws = new WebSocket(source.replace(/^http/, "ws") + "/ws", [ACCESS_PROTOCOL, token]);
     this.ws = ws;
     const current = () => this.ws === ws && this.workerUrl === source;
     // Discover can display a fresh public snapshot before the WebSocket handshake.
@@ -302,7 +337,7 @@ export class FeedClient {
     const url = this.workerUrl;
     if (!url) return;
     try {
-      const r = await fetch(`${url}/api/snapshot`);
+      const r = await workerFetch(`${url}/api/snapshot`);
       if(!r.ok)return;
       const j = await r.json();
       if (!stillCurrent() || this.workerUrl !== url || !Array.isArray(j?.markets) || !Number.isSafeInteger(j.seq)) return;
@@ -318,7 +353,7 @@ export class FeedClient {
     if (!url || !stillCurrent()) return null;
     const sourceGeneration = this.tapeGeneration;
     if (!this.tapes.has(id)) this.rememberTape(id, []);
-    const r = await fetch(`${url}/api/markets/${encodeURIComponent(id)}`);
+    const r = await workerFetch(`${url}/api/markets/${encodeURIComponent(id)}`);
     if (!r.ok) return null;
     const j = await r.json();
     if (!stillCurrent() || this.workerUrl !== url || this.tapeGeneration !== sourceGeneration || j?.market?.id !== id) return null;
@@ -333,7 +368,7 @@ export class FeedClient {
     const url = this.workerUrl;
     if (!url) return null;
     try {
-      const r = await fetch(`${url}/api/candles?market=${encodeURIComponent(id)}&tf=${tf}`);
+      const r = await workerFetch(`${url}/api/candles?market=${encodeURIComponent(id)}&tf=${tf}`);
       if (!r.ok) return null;
       const j = (await r.json()) as { candles: import("./types").Candle[]; note: string; historyFrom: number | null; quoteCcy: string | null };
       return this.workerUrl === url ? j : null; // reply from a previous worker host: drop it
@@ -358,7 +393,7 @@ export class FeedClient {
     signal?.addEventListener("abort", onAbort);
     const t = setTimeout(() => ctl.abort(), 15_000);
     try {
-      const r = await fetch(`${url}/api/history?market=${encodeURIComponent(id)}&tf=${encodeURIComponent(tf)}${opts.retry ? "&retry=1" : ""}`, { signal: ctl.signal, cache: "no-store" });
+      const r = await workerFetch(`${url}/api/history?market=${encodeURIComponent(id)}&tf=${encodeURIComponent(tf)}${opts.retry ? "&retry=1" : ""}`, { signal: ctl.signal, cache: "no-store" });
       if (!r.ok) return null;
       const j = (await r.json()) as import("./types").ChartHistory;
       // The worker host changed while this was in flight: never let the old host's reply be merged or cached.

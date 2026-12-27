@@ -10,7 +10,7 @@ export const Route = createFileRoute("/getting-started")({
 function GettingStarted() {
   return (
     <GuidePage path="/getting-started" title="How to paper trade Solana meme coins"
-      intro="Bondfire pairs real Solana market data with a simulated account. Start with $10,000 in virtual cash in this browser. No wallet or deposit is required.">
+      intro="Bondfire pairs real Solana market data with a simulated account. Bondfire is members only: sign in and start a membership, then begin with $10,000 in virtual cash. No wallet or deposit is required.">
       <GuideSection heading="1. Pick the exact market">
         <p>Open <Link to="/" className={articleLink}>Discover</Link> to browse new pairs and migrated pools. If several coins share a name, search by mint or pool address instead. A token’s mint identifies the token; its pool identifies the market you are viewing.</p>
       </GuideSection>

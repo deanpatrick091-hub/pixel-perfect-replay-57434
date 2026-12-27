@@ -13,4 +13,4 @@ Allow: /
 User-agent: *
 Allow: /
 
-Sitemap: https://pixel-perfect-replay-57434.lovable.app/sitemap.xml
+Sitemap: https://bondfirecrypto.com/sitemap.xml

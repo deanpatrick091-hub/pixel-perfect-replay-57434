@@ -71,7 +71,7 @@ export function PracticeTicket({ m, quote, showFills, markets }: {
     } catch (e) { setError(e instanceof Error ? e.message : "Couldn’t save this practice trade."); }
     finally { inFlight.current = false; setPending(false); }
   }
-  const unavailable = failure ? "This browser can’t save practice trades."
+  const unavailable = failure ? "Couldn’t load your practice account."
     : !ready ? "Opening your practice account…"
     : m.status !== "active" ? "Choose an active pool to trade this token."
     : !eligible ? "Waiting for a current practice price."
@@ -133,7 +133,7 @@ export function PracticeTicket({ m, quote, showFills, markets }: {
         value={filled.realizedUsd} onOpen={pnlCard.open} build={() => fillPnlCard(filled)!} /></span>}
       {showFills && <Button type="button" size="xs" variant="ghost" onClick={showFills}>View on chart</Button>}
     </div>}
-    <p className="text-[11px] text-muted-foreground">Simulated at the displayed reference price. Saved in this browser. No wallet or real funds.</p>
+    <p className="text-[11px] text-muted-foreground">Simulated at the price our server confirms for this exact market when you submit. Saved to your account. No wallet or real funds.</p>
     {pnlCard.dialog}
   </section>;
 }

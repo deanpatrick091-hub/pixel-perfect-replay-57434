@@ -2,7 +2,7 @@
  * Search metadata is derived from one crawlable route inventory.
  * The canonical origin does not come from an untrusted Host or request header.
  */
-export const ORIGIN = "https://pixel-perfect-replay-57434.lovable.app";
+export const ORIGIN = "https://bondfirecrypto.com";
 export const BRAND = "Bondfire";
 
 type SearchPage = {
@@ -17,7 +17,7 @@ export const searchPages = {
   "/": {
     label: "Discover",
     title: "Bondfire | Solana Meme Coin Paper Trading Simulator",
-    description: "Practise Solana meme coin trading with $10,000 in virtual cash. Browse live markets, place simulated trades and track P&L. Start without a wallet.",
+    description: "Practise Solana meme coin trading with $10,000 in virtual cash. Active Bondfire members can browse live markets, place simulated trades and track P&L.",
     image: "discover",
     imageAlt: "Bondfire: Solana meme coin paper trading with virtual cash",
   },
@@ -31,7 +31,7 @@ export const searchPages = {
   "/faq": {
     label: "FAQ",
     title: "Solana Paper Trading FAQ: Wallet, Fees & P&L | Bondfire",
-    description: "Find out how Bondfire virtual funds, simulated fees, browser storage and paper trading P&L work. Read the answers before placing a practice order.",
+    description: "Find out how Bondfire membership, virtual funds, simulated fees, saved practice accounts and paper trading P&L work. Read answers before your first trade.",
     image: "faq",
     imageAlt: "Bondfire FAQ: virtual funds, fees and practice trading P&L",
   },
@@ -45,7 +45,7 @@ export const searchPages = {
   "/about": {
     label: "About",
     title: "About Bondfire | Solana Paper Trading With Live Data",
-    description: "See what Bondfire simulates and what it doesn’t. Learn how real Solana market data, virtual cash and browser-local practice positions fit together.",
+    description: "See what Bondfire simulates and what it doesn’t. Learn how real Solana market data, virtual cash and practice positions saved to your account fit together.",
     image: "about",
     imageAlt: "About Bondfire: real Solana markets, simulated trades",
   },
@@ -63,7 +63,7 @@ const product = {
       "@id": `${ORIGIN}/#paper-trading`,
       name: "Bondfire",
       url: `${ORIGIN}/`,
-      description: "Solana meme coin paper trading using virtual cash and real market data. No wallet or deposit is required for browser practice.",
+      description: "Members-only Solana meme coin paper trading using virtual cash and real market data. No wallet or deposit is required for practice trades.",
       applicationCategory: "FinanceApplication",
       operatingSystem: "Web browser",
       publisher: { "@id": `${ORIGIN}/#brand` },
@@ -110,6 +110,7 @@ export function documentHead(
 
 export function searchHead(path: SearchPath) {
   return documentHead(path, searchPages[path], {
+    noIndex: path === "/status",
     schema: path === "/" ? product : {
       "@context": "https://schema.org",
       "@type": "BreadcrumbList",
@@ -124,9 +125,9 @@ const utilityPages = {
   "/auth": {
     label: "Sign in",
     title: "Sign In to Your Bondfire Paper Trading Account",
-    description: "Sign in to review your separate Bondfire paper account. You can practise with virtual cash in your browser without signing in.",
+    description: "Sign in to your Bondfire account. Markets, charts and paper trading with virtual cash need an active membership.",
     image: "sign-in",
-    imageAlt: "Sign in to your separate Bondfire paper account",
+    imageAlt: "Sign in to your Bondfire account",
   },
   "/portfolio": {
     label: "Portfolio",
@@ -158,6 +159,6 @@ export function hasMarketNamespace(marketId: string) {
 }
 
 export function sitemapXml() {
-  const rows = Object.keys(searchPages).map((path) => `  <url><loc>${ORIGIN}${path}</loc></url>`);
+  const rows = Object.keys(searchPages).filter((path) => path !== "/status").map((path) => `  <url><loc>${ORIGIN}${path}</loc></url>`);
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${rows.join("\n")}\n</urlset>\n`;
 }

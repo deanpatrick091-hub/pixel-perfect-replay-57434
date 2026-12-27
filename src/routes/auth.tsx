@@ -36,6 +36,16 @@ function AuthPage() {
     nav({ to: "/" });
   }
 
+  // The emailed link returns to the reset page on the same address this page is open on.
+  async function forgot(): Promise<void> {
+    if (!email) { toast.error("Enter your email first."); return; }
+    setBusy(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/reset-password` });
+    setBusy(false);
+    if (error) { toast.error(error.message); return; }
+    toast.success("If that email has an account, a reset link is on its way.");
+  }
+
   async function google(): Promise<void> {
     const r = await lovable.auth.signInWithOAuth("google", { redirect_uri: window.location.origin });
     if (r.error) { toast.error(String(r.error.message ?? r.error)); return; }
@@ -61,6 +71,7 @@ function AuthPage() {
           <input className={field} type="password" required minLength={6} aria-label="Password" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete={mode === "in" ? "current-password" : "new-password"} />
           <Button type="submit" disabled={busy}>{mode === "in" ? "Sign in" : "Create account"}</Button>
         </form>
+        {mode === "in" && <button type="button" disabled={busy} className="mt-3 block text-xs text-muted-foreground underline" onClick={() => void forgot()}>Forgot password?</button>}
         <button className="mt-3 text-xs text-muted-foreground underline" onClick={() => setMode(mode === "in" ? "up" : "in")}>
           {mode === "in" ? "No account? Create one" : "Have an account? Sign in"}
         </button>

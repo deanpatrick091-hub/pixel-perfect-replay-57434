@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Link, useHydrated } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
@@ -44,10 +44,12 @@ const NAV = [
   { to: "/", label: "Discover" },
   { to: "/portfolio", label: "Portfolio" },
   { to: "/status", label: "Coverage" },
+  { to: "/membership", label: "Membership" },
 ] as const;
 
 export function AppShell({ children }: { children: ReactNode }) {
   const feed = useFeed();
+  useEffect(() => () => feed.stop(), [feed]);
   return (
     <div className="flex h-dvh flex-col">
       <a href="#bondfire-main" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-background focus:px-4 focus:py-3 focus:text-foreground">Skip to main content</a>

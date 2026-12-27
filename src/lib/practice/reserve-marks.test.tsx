@@ -67,8 +67,15 @@ describe("fast valuation from confirmed reserves",()=>{
    vi.stubGlobal("fetch",f);
    const index={[mint]:spot()};
    const hook=renderHook(()=>useReserveMarks([pos],index));
-   // WebCrypto runs on the real event loop. Flush verification before firing the next interval.
-   await act(async()=>{await new Promise<void>(resolve=>setImmediate(resolve));await new Promise<void>(resolve=>setImmediate(resolve));});
+   // WebCrypto uses real worker threads even while the application clock is fake.
+   // Wait (bounded) for both cold proof/vault requests before advancing that clock.
+   // Two setImmediate callbacks do not guarantee that proof verification has completed.
+   await act(async()=>{
+     const deadline=performance.now()+1_500;
+     while(f.mock.calls.length<2&&performance.now()<deadline) await realDelay(5);
+   });
+   expect(f).toHaveBeenCalledTimes(2);
+   expect(hook.result.current[mint]?.usd).toBeCloseTo(.5);
    await act(async()=>{await vi.advanceTimersByTimeAsync(1500);});
    expect(hook.result.current[mint]?.usd).toBeCloseTo(.5);
    amount=2_000_000_000n;
