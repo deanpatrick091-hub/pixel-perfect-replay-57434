@@ -8,6 +8,10 @@ import { handleStripeWebhook } from "@/lib/billing/webhook";
 export const Route = createFileRoute("/api/public/stripe-webhook")({
   server: {
     handlers: {
+      GET: async ({ request }) => {
+        const { previewPreflight } = await import("@/lib/billing/preview-preflight.server");
+        return previewPreflight(request, process.env);
+      },
       POST: async ({ request }) => {
         const { billingContext, beginEvent, failEvent, finishEvent, syncCustomer } = await import("@/lib/billing/stripe.server");
         let ctx;
