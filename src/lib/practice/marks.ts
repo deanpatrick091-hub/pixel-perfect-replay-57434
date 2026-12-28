@@ -1,3 +1,4 @@
+import { workerFetch } from "@/lib/feed/worker-access";
 import { useEffect, useMemo, useState } from "react";
 import { safeServiceUrl } from "@/lib/feed/wake";
 import { parsePairQuote } from "./pair-quote";
@@ -99,7 +100,7 @@ export function usePracticeMarks(positions: PracticePosition[], workerUrl: strin
         if (accepted() && url && missing.length && Date.now() - lastFallback >= WORKER_FALLBACK_MS) {
           lastFallback = Date.now();
           const p = missing[fallbackCursor++ % missing.length]!;
-          const result = await fetch(`${url}/api/dex-stats?market=${encodeURIComponent(p.marketId)}`, request);
+          const result = await workerFetch(`${url}/api/dex-stats?market=${encodeURIComponent(p.marketId)}`, request);
           const fallback = result.ok ? parsePracticeMark(await result.json(), p) : null;
           if (fallback) publish([fallback]);
         }

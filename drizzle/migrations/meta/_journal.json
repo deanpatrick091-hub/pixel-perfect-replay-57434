@@ -36,6 +36,48 @@
       "when": 1795551911995,
       "tag": "0004_migration",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798055349661,
+      "tag": "0005_membership_billing",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798105207392,
+      "tag": "0006_membership_access_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798136953563,
+      "tag": "0007_membership_account_ledger_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798138353383,
+      "tag": "0008_serialize_checkout_and_membership_freshness",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798139511902,
+      "tag": "0009_staged_members_only_switch",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798276193622,
+      "tag": "0010_billing_mode_isolation",
+      "breakpoints": true
     }
   ]
 }

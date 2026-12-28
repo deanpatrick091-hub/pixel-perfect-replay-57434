@@ -66,7 +66,20 @@ export const Route = createFileRoute("/api/public/worker-ingest")({
         const secret = process.env["WORKER_INGEST_SECRET"];
         if (!secret || secret.length < 24) return Response.json({ error: "WORKER_INGEST_SECRET is not configured on the website" }, { status: 503 });
         if (!timingSafeEqual(request.headers.get("authorization") ?? "", `Bearer ${secret}`)) return Response.json({ error: "unauthorized" }, { status: 401 });
+        const requested = new URL(request.url).searchParams.getAll("market");
+        if (requested.length > 0 && (requested.length !== 1 || !/^solana:(?:curve|pool):[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(requested[0]!))) {
+          return Response.json({ error: "invalid market id" }, { status: 400, headers: { "cache-control": "no-store" } });
+        }
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+        if (requested.length === 1) {
+          // Trusted worker-only, exact historical chart identity. No execution prices/reserves,
+          // account data, provider credentials, or arbitrary lookup strings leave this endpoint.
+          const { data, error } = await supabaseAdmin.from("markets")
+            .select("id,chain,kind,address,mint,venue,quote_ccy,name,symbol,image_uri,launched_at,status,stage,total_supply,circulating_supply,migrated_to,migrated_from")
+            .eq("chain", "solana").eq("id", requested[0]!).limit(1);
+          if (error) return Response.json({ error: "market lookup unavailable" }, { status: 503, headers: { "cache-control": "no-store" } });
+          return Response.json({ markets: data ?? [] }, { headers: { "cache-control": "no-store" } });
+        }
         const { data, error } = await supabaseAdmin.from("markets").select("*").eq("chain", "solana").order("updated_at", { ascending: false }).limit(3_000);
         if (error) return Response.json({ error: "market snapshot unavailable" }, { status: 503 });
         return Response.json({ markets: data ?? [] }, { headers: { "cache-control": "no-store" } });

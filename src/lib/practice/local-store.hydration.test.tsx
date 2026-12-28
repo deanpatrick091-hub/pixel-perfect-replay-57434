@@ -2,7 +2,7 @@ import {cleanup, renderHook, waitFor} from "@testing-library/react";
 import {renderToString} from "react-dom/server";
 import {afterEach, expect, it, vi} from "vitest";
 import {newPractice} from "./ledger";
-import {usePractice} from "./store";
+import {useLocalPractice as usePractice} from "./local-store";
 
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
 it("hydrates from the server snapshot even after another app branch loaded the saved account", async()=>{

@@ -49,9 +49,9 @@ export function PracticePortfolio() {
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-sm font-semibold">Practice portfolio</h1>
         <PaperBadge />
-        <p className="basis-full text-xs text-muted-foreground">No real funds. Your practice account and trades are saved in this browser.</p>
+        <p className="basis-full text-xs text-muted-foreground">No real funds. Your practice account and trades are saved to your Bondfire account.</p>
       </div>
-      {failure && <p role="status" className="text-xs text-muted-foreground">Couldn’t load saved practice trades. Check that this browser allows site storage.</p>}
+      {failure && <p role="status" className="text-xs text-muted-foreground">Couldn’t load your practice account. Check your connection and try again.</p>}
       {!ready ? <p role="status" className="text-xs text-muted-foreground">Loading your practice account…</p> : !failure && <>
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
           {stats.map(([label, value], index) => (

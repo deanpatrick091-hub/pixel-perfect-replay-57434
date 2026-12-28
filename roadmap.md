@@ -17,3 +17,6 @@
 - [ ] Phase 2: limit orders, migration order handling, Explore, Bubbles, watchlist, settings
 - [ ] Phase 3: CoinGecko history, gap recovery, more adapters, full verification run
 - [x] Resumable explicit-range PumpSwap recovery CLI (worker/scripts/range-backfill.ts); full-window decode limited by free RPC (~1 tx/s)
+- [x] Membership (draft): whole-app lock behind sign-in + active membership, server-priced account practice ledger, promo-code checkout, retry-safe Stripe notifications; 194 site tests and 61 data-rule checks pass
+- [ ] Membership end-to-end with Stripe sandbox (waits on owner: webhook secret and verification of test prices with the two lookup keys; Stripe can only notify the live app)
+- [ ] Worker endpoints are public by design; locking them to members needs a coordinated worker release (see membership-rollout.md)

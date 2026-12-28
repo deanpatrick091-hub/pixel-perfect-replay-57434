@@ -4,8 +4,9 @@ import { breadcrumbs, hasMarketNamespace, marketHead, ORIGIN, searchHead, search
 describe("search inventory", () => {
   it("lists only declared search pages on the canonical origin", () => {
     const urls = Array.from(sitemapXml().matchAll(/<loc>(.*?)<\/loc>/g), m => m[1] ?? "");
-    expect(urls).toEqual(Object.keys(searchPages).map(path => ORIGIN + path));
-    expect(urls.every(url => !/portfolio|\/auth|\/m\//.test(url))).toBe(true);
+    expect(ORIGIN).toBe("https://bondfirecrypto.com");
+    expect(urls).toEqual(["/", "/getting-started", "/faq", "/about"].map(path => ORIGIN + path));
+    expect(urls.every(url => !/portfolio|\/auth|\/m\/|\/status|\/membership|\/reset-password/.test(url))).toBe(true);
   });
   it("matches unique metadata, canonical and breadcrumbs to each page", () => {
     const paths = Object.keys(searchPages) as SearchPath[];
@@ -22,7 +23,7 @@ describe("search inventory", () => {
     }
   });
   it("keeps account and thin token pages reachable but not indexed", () => {
-    for (const head of [utilityHead("/auth"),utilityHead("/portfolio"),marketHead("solana:pool:known")]) {
+    for (const head of [utilityHead("/auth"),utilityHead("/portfolio"),marketHead("solana:pool:known"),searchHead("/status")]) {
       expect(head.meta).toContainEqual({name:"robots", content:"noindex, follow"});
     }
     expect(marketHead("solana:pool:known").links[0]?.href).toBe(ORIGIN+"/m/solana%3Apool%3Aknown");

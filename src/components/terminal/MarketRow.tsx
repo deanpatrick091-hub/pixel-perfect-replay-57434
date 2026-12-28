@@ -33,6 +33,7 @@ export const MarketRow = memo(function MarketRow({ m, reference, now, activity }
     <Link
       to="/m/$marketId"
       params={{ marketId: m.id }}
+      preload="intent"
       className={cn("row-in group flex gap-2 border-b border-border/60 px-2 py-2 hover:bg-surface-2", flash)}
     >
       <TokenAvatar m={m} size={36} />

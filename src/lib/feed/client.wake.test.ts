@@ -1,3 +1,4 @@
+vi.mock("@/lib/feed/worker-access", () => ({ ACCESS_PROTOCOL:"bondfire-member-v1", workerAccessToken:()=>"test-token", workerFetch:(url:string, init?:RequestInit)=>fetch(url,init) }));
 import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 
 const rpc = vi.fn();

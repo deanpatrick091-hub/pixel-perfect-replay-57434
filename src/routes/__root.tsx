@@ -4,6 +4,7 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useLocation,
   HeadContent,
   Scripts,
   type ErrorComponentProps,
@@ -13,6 +14,9 @@ import { useEffect, type ReactNode } from "react";
 import appCss from "../styles.css?url";
 import { Toaster } from "@/components/ui/sonner";
 import { AppShell } from "@/components/terminal/AppShell";
+import { MemberGate } from "@/components/terminal/MemberGate";
+import { PublicShell } from "@/components/terminal/PublicShell";
+import { isPublicPath } from "@/lib/access";
 import { supabase } from "@/integrations/supabase/client";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 
@@ -122,6 +126,7 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
+  const publicPage = useLocation({ select: (l) => isPublicPath(l.pathname) });
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
@@ -134,10 +139,11 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <AppShell>
-        <Outlet />
-      </AppShell>
+      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes.
+          Only the allowlisted public pages render without a server-confirmed active membership. */}
+      {publicPage
+        ? <PublicShell><Outlet /></PublicShell>
+        : <MemberGate><AppShell><Outlet /></AppShell></MemberGate>}
       <Toaster theme="dark" position="bottom-right" />
     </QueryClientProvider>
   );

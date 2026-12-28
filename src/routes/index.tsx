@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { preconnect } from "react-dom";
 import { createFileRoute, Link, useHydrated } from "@tanstack/react-router";
 import { SlidersHorizontal } from "lucide-react";
 import { useFeed } from "@/lib/feed/client";
@@ -55,6 +56,7 @@ function DiscoverPage() {
 function Discover() {
   const feed = useFeed("discovery");
   const hydrated = useHydrated();
+  useEffect(() => { if (hydrated) preconnect("https://dexscreener.com"); }, [hydrated]);
   const [filters, setFilters] = usePersisted<Filters>("bf.discover.filters", DEFAULT_FILTERS);
   const [mode, setMode] = usePersisted<{ active: boolean }>("bf.discover.activity.v1", { active: true });
   const [sorts, setSorts] = usePersisted<Record<string, Sort>>("bf.discover.sorts.v2", { new: "activity", final_stretch: "activity", migrated: "activity" });
@@ -112,7 +114,7 @@ function Discover() {
     <h2 className="text-sm font-semibold">Recently seen markets</h2>
     <p className="text-xs text-muted-foreground">Saved market names only. Live prices and activity are still loading.</p>
     <div className="flex flex-wrap gap-2" aria-label="Market list preview">
-      {preview.rows.map(p=><Link key={p.id} to="/m/$marketId" params={{marketId:p.id}}
+      {preview.rows.map(p=><Link key={p.id} to="/m/$marketId" params={{marketId:p.id}} preload="intent"
         className="rounded border border-border bg-surface px-2 py-1.5 text-xs hover:bg-surface-2 focus-visible:bg-surface-2">{p.label}</Link>)}
     </div>
   </div>;

@@ -1,3 +1,4 @@
+import { workerFetch } from "@/lib/feed/worker-access";
 import { useEffect, useState, type ReactNode } from "react";
 import type { PracticeQuote } from "@/lib/practice/ledger";
 import type { MarketSummary } from "@/lib/feed/types";
@@ -60,7 +61,7 @@ function useStats(m: Identity, workerUrl: string | null, supported: boolean) {
       const timeout = setTimeout(() => ctrl.abort(), 12_000);
       let value: Stats | null = null;
       try {
-        const res = await fetch(`${url}/api/dex-stats?market=${encodeURIComponent(id)}`, { signal: ctrl.signal });
+        const res = await workerFetch(`${url}/api/dex-stats?market=${encodeURIComponent(id)}`, { signal: ctrl.signal });
         if (res.ok) value = parseDexMarketStats(await res.json(), { id, address, mint, quoteCcy });
       } catch { /* No arbitrary fallback; mark the provider stats unavailable when the last good response expires. */ }
       finally {
