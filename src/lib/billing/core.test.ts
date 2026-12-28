@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  PLAN, PLAN_PRICE_IDS, PLAN_PRODUCT, billingCredentials, billingReturnAllowed, checkoutConfigured, isLiveKey, parseBillingMode, checkoutParams, currencyForCountry, formatPlanPrice, hasAccess, isPlanPrice, isTestKey, pickSubscription,
+  PLAN, PLAN_PRICE_IDS, PLAN_PRODUCT, billingCredentials, billingReturnAllowed, checkoutConfigured, checkoutSalesOpen, isLiveKey, parseBillingMode, checkoutParams, currencyForCountry, formatPlanPrice, hasAccess, isPlanPrice, isTestKey, pickSubscription,
   CANONICAL_ORIGIN, RETURN_ORIGINS, STRIPE_API_VERSION, checkoutIdempotencyKey, isReusableSession, isStripeHostedUrl, returnOrigin, verifyStripeSignature,
 } from "./core";
 
@@ -89,6 +89,17 @@ describe("billing mode", () => {
       expect(billingReturnAllowed("test", o)).toBe(true);
     }
     expect(billingReturnAllowed("test", "https://evil.example")).toBe(false);
+  });
+  it("holds new live sales unless the exact deployment opt-in is present, without disabling billing", () => {
+    const live = { mode: "live" as const, webhookSecret: "whsec_fixture" };
+    expect(checkoutConfigured(live)).toBe(true);
+    for (const flag of [undefined, "", "false", "1", "TRUE", " true", "true "]) {
+      expect(checkoutSalesOpen(live, flag)).toBe(false);
+    }
+    expect(checkoutSalesOpen(live, "true")).toBe(true);
+    expect(checkoutSalesOpen({ mode: "live", webhookSecret: null }, "true")).toBe(false);
+    expect(checkoutSalesOpen(null, "true")).toBe(false);
+    expect(checkoutSalesOpen({ mode: "test", webhookSecret: null }, undefined)).toBe(true);
   });
   it("never counts a test payment in live or a live payment in test", () => {
     const livePrice = price("gbp", { id: PLAN_PRICE_IDS.live.gbp, livemode: true });

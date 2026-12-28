@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { RETURN_ORIGINS, checkoutConfigured, currencyForCountry, returnOrigin } from "@/lib/billing/core";
+import { RETURN_ORIGINS, checkoutSalesOpen, currencyForCountry, returnOrigin } from "@/lib/billing/core";
 import { billingContext, createCheckout, createPortal, membershipView } from "@/lib/billing/stripe.server";
 import { workerAccessFor, workerSigning, type WorkerAccessResult } from "@/lib/billing/worker-access.server";
 
@@ -19,7 +19,7 @@ const origin = (hint: string | undefined) => {
 /** Public: which static price applies here and whether checkout is switched on. Never calls Stripe. */
 export const getPlan = createServerFn({ method: "GET" }).handler(async () => {
   const ctx = await billingContext().catch(() => null);
-  return { currency: billingCurrency(), configured: checkoutConfigured(ctx), mode: ctx?.mode ?? null };
+  return { currency: billingCurrency(), configured: checkoutSalesOpen(ctx, process.env["BILLING_LIVE_CHECKOUT_OPEN"]), mode: ctx?.mode ?? null };
 });
 
 /** The caller's own membership, read with their session; `refresh` re-checks it against Stripe. */

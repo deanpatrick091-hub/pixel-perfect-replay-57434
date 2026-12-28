@@ -29,6 +29,7 @@ export const Route = createFileRoute("/membership")({
 
 const MESSAGES = {
   not_configured: "Membership checkout isn’t set up yet.",
+  sales_held: "New memberships aren’t open yet. Please check back shortly.",
   already_subscribed: "This account already has a membership. Use Manage billing.",
   no_customer: "This account has no billing record yet.",
   unavailable: "Billing is unavailable right now. Try again shortly.",
@@ -123,7 +124,7 @@ function Membership() {
             Stripe opens in a new tab. <a className="font-medium text-primary underline" href={link} target="_blank" rel="noopener noreferrer">Open Stripe in a new tab</a>
             {" "}When you have finished there, come back to this tab and press Refresh membership.
           </p>}
-          {signedIn && plan.data && !plan.data.configured && <p className="mt-2 text-xs text-muted-foreground">{MESSAGES.not_configured}</p>}
+          {signedIn && state !== "active" && plan.data && !plan.data.configured && <p className="mt-2 text-xs text-muted-foreground">{plan.data.mode === "live" ? MESSAGES.sales_held : MESSAGES.not_configured}</p>}
           {state === "active" && <p className="mt-2 text-xs text-muted-foreground">Membership active{end ? data?.cancelAtPeriodEnd ? ` · ends ${end}` : ` · renews ${end}` : ""}. Cancel or update payment in Manage billing.</p>}
           {state === "lapsed" && <p className="mt-2 text-xs text-muted-foreground">Membership not active (status: {data?.status?.replace(/_/g, " ")}). Bondfire is locked until it is active again.</p>}
         </section>

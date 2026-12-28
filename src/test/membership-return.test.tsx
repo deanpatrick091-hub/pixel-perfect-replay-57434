@@ -2,19 +2,19 @@ import type { ReactNode } from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ state: "none" as string, mode: "test" as "test" | "live" | null, checkout: "success" as string | undefined, refresh: vi.fn(async () => ({})), data: null as object | null }));
+const m = vi.hoisted(() => ({ state: "none" as string, mode: "test" as "test" | "live" | null, configured: true, checkout: "success" as string | undefined, refresh: vi.fn(async () => ({})), data: null as object | null }));
 vi.mock("@tanstack/react-router", () => ({
   createFileRoute: () => (options: object) => ({ options, useSearch: () => (m.checkout ? { checkout: m.checkout } : {}) }),
   Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
 }));
 vi.mock("@/hooks/use-membership", () => ({ useMembership: () => ({ state: m.state, data: m.data, refresh: m.refresh, retry: vi.fn() }) }));
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
-vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: { currency: "gbp", configured: true, mode: m.mode } }) }));
+vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: { currency: "gbp", configured: m.configured, mode: m.mode } }) }));
 vi.mock("@/lib/billing.functions", () => ({ getPlan: vi.fn(), startCheckout: vi.fn(), openBillingPortal: vi.fn() }));
 import { Route } from "@/routes/membership";
 const Membership = (Route as unknown as { options: { component: () => ReactNode } }).options.component;
 
-afterEach(() => { cleanup(); m.refresh.mockClear(); });
+afterEach(() => { cleanup(); m.refresh.mockClear(); m.configured = true; m.mode = "test"; });
 
 describe("returning from checkout", () => {
   it("does not grant access from a success address alone: the server is asked and the account stays unsubscribed", async () => {
@@ -42,6 +42,17 @@ describe("returning from checkout", () => {
     expect(screen.queryByText(/Test mode/)).toBeNull();
     m.mode = "test"; rerender(<Membership />);
     expect(screen.getByText(/Test mode/)).toBeVisible();
+  });
+  it("blocks the Subscribe button during a live sales hold, without hiding active member or billing actions", () => {
+    m.state = "none"; m.checkout = undefined; m.data = null; m.mode = "live"; m.configured = false;
+    const { rerender } = render(<Membership />);
+    expect(screen.getByRole("button", { name: /Subscribe/ })).toBeDisabled();
+    expect(screen.getByText(/New memberships aren’t open yet/)).toBeVisible();
+    m.state = "active"; m.data = { status: "active", currentPeriodEnd: null, cancelAtPeriodEnd: false };
+    rerender(<Membership />);
+    expect(screen.getByRole("link", { name: "Start practising" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("button", { name: "Manage billing" })).toBeEnabled();
+    expect(screen.queryByText(/New memberships aren’t open yet/)).toBeNull();
   });
   it("shows both exact prices and the monthly terms", () => {
     m.state = "signed_out"; m.checkout = undefined; m.data = null;

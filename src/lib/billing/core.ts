@@ -143,6 +143,12 @@ export const LIVE_RETURN_ORIGINS: readonly string[] = [CANONICAL_ORIGIN, "https:
 export function checkoutConfigured(ctx: Pick<BillingCredentials, "mode" | "webhookSecret"> | null): boolean {
   return !!ctx && (ctx.mode === "test" || !!ctx.webhookSecret?.startsWith("whsec_"));
 }
+/** New live sales are closed by default, independent of billing, entitlement and webhook handling.
+ * Only the server-side deployment flag may open them; sandbox checkout remains available for isolated QA.
+ */
+export function checkoutSalesOpen(ctx: Pick<BillingCredentials, "mode" | "webhookSecret"> | null, liveSalesFlag: string | undefined): boolean {
+  return checkoutConfigured(ctx) && (ctx?.mode === "test" || liveSalesFlag === "true");
+}
 export function billingReturnAllowed(mode: BillingMode, origin: string): boolean {
   return (mode === "live" ? LIVE_RETURN_ORIGINS : RETURN_ORIGINS).includes(origin);
 }

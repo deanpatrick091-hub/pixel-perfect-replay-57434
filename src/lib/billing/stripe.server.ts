@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import {
   BLOCKS_NEW_CHECKOUT, STRIPE_API_VERSION, checkoutIdempotencyKey, checkoutParams, hasAccess, isPlanPrice, isReusableSession,
-  PLAN_PRICE_IDS, billingCredentials, checkoutConfigured, billingReturnAllowed, isStripeHostedUrl, parseBillingMode, pickSubscription, type BillingCredentials, type BillingMode, type PlanCurrency,
+  PLAN_PRICE_IDS, billingCredentials, checkoutConfigured, checkoutSalesOpen, billingReturnAllowed, isStripeHostedUrl, parseBillingMode, pickSubscription, type BillingCredentials, type BillingMode, type PlanCurrency,
 } from "./core";
 
 const API = "https://api.stripe.com/v1";
@@ -117,24 +117,32 @@ async function ensureCustomer(ctx: BillingCredentials, userId: string, email: st
   return saved.stripe_customer_id;
 }
 
-export type BillingLink = { url: string } | { error: "not_configured" | "already_subscribed" | "no_customer" | "unavailable" };
+export type BillingLink = { url: string } | { error: "not_configured" | "sales_held" | "already_subscribed" | "no_customer" | "unavailable" };
+
+/** Recheck the hold at each awaited checkout stage and at both URL-return paths.
+ * Other billing functions deliberately keep using contextIsCurrent, never the sales flag.
+ */
+async function checkoutContextIsCurrent(ctx: BillingCredentials): Promise<boolean> {
+  return await contextIsCurrent(ctx) && checkoutSalesOpen(ctx, process.env["BILLING_LIVE_CHECKOUT_OPEN"]);
+}
 
 export async function createCheckout(userId: string, email: string | null, currency: PlanCurrency, origin: string): Promise<BillingLink> {
   let ctx: BillingCredentials | null;
   try { ctx = await billingContext(); } catch { return { error: "unavailable" }; }
   if (!ctx || !checkoutConfigured(ctx)) return { error: "not_configured" };
+  if (!checkoutSalesOpen(ctx, process.env["BILLING_LIVE_CHECKOUT_OPEN"])) return { error: "sales_held" };
   if (!billingReturnAllowed(ctx.mode, origin)) return { error: "unavailable" };
   const mode = ctx.mode;
   const token = crypto.randomUUID();
   let locked = false;
   try {
-    if (!await contextIsCurrent(ctx)) return { error: "unavailable" };
+    if (!await checkoutContextIsCurrent(ctx)) return { error: "unavailable" };
     const customer = await ensureCustomer(ctx, userId, email);
-    if (!await contextIsCurrent(ctx)) return { error: "unavailable" };
+    if (!await checkoutContextIsCurrent(ctx)) return { error: "unavailable" };
     const lock = await supabaseAdmin.rpc("acquire_membership_checkout", { p_user_id: userId, p_token: token });
     if (lock.error || !lock.data) return { error: "unavailable" };
     locked = true;
-    if (!await contextIsCurrent(ctx)) return { error: "unavailable" };
+    if (!await checkoutContextIsCurrent(ctx)) return { error: "unavailable" };
     const synced = await syncMembership(userId, ctx);
     if (synced?.status && BLOCKS_NEW_CHECKOUT.has(synced.status)) return { error: "already_subscribed" };
     // Reuse an open checkout instead of starting a second one that could create a duplicate subscription.
@@ -151,10 +159,10 @@ export async function createCheckout(userId: string, email: string | null, curre
         const items = list(lines) as Json[];
         if (items.length === 1 && items[0]?.["quantity"] === 1 && isPlanPrice(items[0]?.["price"], currency, mode)) { reuse = s["url"] as string; continue; }
       }
-      if (!await contextIsCurrent(ctx)) return { error: "unavailable" };
+      if (!await checkoutContextIsCurrent(ctx)) return { error: "unavailable" };
       await stripe(ctx, "POST", `/checkout/sessions/${encodeURIComponent(s["id"])}/expire`);
     }
-    if (reuse) return await contextIsCurrent(ctx) ? { url: reuse } : { error: "unavailable" };
+    if (reuse) return await checkoutContextIsCurrent(ctx) ? { url: reuse } : { error: "unavailable" };
     // The exact listed price for this mode, read back from Stripe and checked field by field.
     const price = await stripe(ctx, "GET", `/prices/${PLAN_PRICE_IDS[mode][currency]}`);
     if (!isPlanPrice(price, currency, mode) || typeof price["id"] !== "string") {
@@ -164,9 +172,9 @@ export async function createCheckout(userId: string, email: string | null, curre
     // A retry after a timeout or crash repeats the same key, so Stripe returns the first attempt's
     // session instead of making a second one. The key changes once a newer session exists.
     const idem = checkoutIdempotencyKey({ userId, currency, priceId: price["id"], origin, latestSessionId: typeof newest === "string" ? newest : null });
-    if (!await contextIsCurrent(ctx)) return { error: "unavailable" };
+    if (!await checkoutContextIsCurrent(ctx)) return { error: "unavailable" };
     const session = await stripe(ctx, "POST", "/checkout/sessions", checkoutParams({ customer, userId, priceId: price["id"], origin }), idem);
-    return await contextIsCurrent(ctx) && isReusableSession(session, { userId, customer, currency, origin, mode }) ? { url: session["url"] as string } : { error: "unavailable" };
+    return await checkoutContextIsCurrent(ctx) && isReusableSession(session, { userId, customer, currency, origin, mode }) ? { url: session["url"] as string } : { error: "unavailable" };
   } catch { return { error: "unavailable" }; }
   finally {
     if (locked) await supabaseAdmin.rpc("release_membership_checkout", { p_user_id: userId, p_token: token });
