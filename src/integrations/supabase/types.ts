@@ -14,6 +14,28 @@ export type Database = {
   }
   public: {
     Tables: {
+      access_gate: {
+        Row: {
+          billing_mode: string
+          id: boolean
+          members_only: boolean
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          billing_mode?: string
+          id?: boolean
+          members_only?: boolean
+          updated_at?: string
+        }
+        Update: {
+          billing_mode?: string
+          id?: boolean
+          members_only?: boolean
+          updated_at?: string
+        }
+        Relationships: []
+      }
       app_config: {
         Row: {
           fee_bps: number
@@ -130,6 +152,52 @@ export type Database = {
           trade_feed?: string
           updated_at?: string
           venue?: string
+        }
+        Relationships: []
+      }
+      memberships: {
+        Row: {
+          cancel_at_period_end: boolean
+          checkout_lock_token: string | null
+          checkout_lock_until: string | null
+          created_at: string
+          currency: string | null
+          current_period_end: string | null
+          mode: string
+          status: string | null
+          stripe_customer_id: string
+          stripe_subscription_id: string | null
+          synced_at: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          cancel_at_period_end?: boolean
+          checkout_lock_token?: string | null
+          checkout_lock_until?: string | null
+          created_at?: string
+          currency?: string | null
+          current_period_end?: string | null
+          mode: string
+          status?: string | null
+          stripe_customer_id: string
+          stripe_subscription_id?: string | null
+          synced_at?: string | null
+          user_id: string
+        }
+        Update: {
+          cancel_at_period_end?: boolean
+          checkout_lock_token?: string | null
+          checkout_lock_until?: string | null
+          created_at?: string
+          currency?: string | null
+          current_period_end?: string | null
+          mode?: string
+          status?: string | null
+          stripe_customer_id?: string
+          stripe_subscription_id?: string | null
+          synced_at?: string | null
+          user_id?: string
         }
         Relationships: []
       }
@@ -374,6 +442,151 @@ export type Database = {
         }
         Relationships: []
       }
+      practice_accounts: {
+        Row: {
+          cash_cents: number
+          created_at: string
+          fees_cents: number
+          realized_cents: number
+          revision: number
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          cash_cents?: number
+          created_at?: string
+          fees_cents?: number
+          realized_cents?: number
+          revision?: number
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          cash_cents?: number
+          created_at?: string
+          fees_cents?: number
+          realized_cents?: number
+          revision?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      practice_fills: {
+        Row: {
+          fee_cents: number
+          filled_at: string
+          id: string
+          market_id: string
+          mint: string
+          notional_cents: number
+          price_sol: number | null
+          price_usd: number
+          qty: number
+          quote_at: string
+          realized_cents: number | null
+          revision: number
+          side: string
+          symbol: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          fee_cents: number
+          filled_at?: string
+          id: string
+          market_id: string
+          mint: string
+          notional_cents: number
+          price_sol?: number | null
+          price_usd: number
+          qty: number
+          quote_at: string
+          realized_cents?: number | null
+          revision: number
+          side: string
+          symbol?: string | null
+          user_id: string
+        }
+        Update: {
+          fee_cents?: number
+          filled_at?: string
+          id?: string
+          market_id?: string
+          mint?: string
+          notional_cents?: number
+          price_sol?: number | null
+          price_usd?: number
+          qty?: number
+          quote_at?: string
+          realized_cents?: number | null
+          revision?: number
+          side?: string
+          symbol?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
+      practice_ledgers: {
+        Row: {
+          account: NonNullable<Json>
+          created_at: string
+          revision: number
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: NonNullable<Json>
+          created_at?: string
+          revision?: number
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          account?: NonNullable<Json>
+          created_at?: string
+          revision?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      practice_positions: {
+        Row: {
+          cost_cents: number
+          last_fill_usd: number
+          market_id: string
+          mint: string
+          qty: number
+          symbol: string | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          cost_cents: number
+          last_fill_usd: number
+          market_id: string
+          mint: string
+          qty: number
+          symbol?: string | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          cost_cents?: number
+          last_fill_usd?: number
+          market_id?: string
+          mint?: string
+          qty?: number
+          symbol?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       reference_prices: {
         Row: {
           pair: string
@@ -393,6 +606,34 @@ export type Database = {
           price?: number
           source?: string
           updated_at?: string
+        }
+        Relationships: []
+      }
+      stripe_events: {
+        Row: {
+          id: string
+          last_error: string | null
+          mode: string
+          processed_at: string | null
+          received_at: string
+          type: string
+        }
+        ComputedFields: never
+        Insert: {
+          id: string
+          last_error?: string | null
+          mode: string
+          processed_at?: string | null
+          received_at?: string
+          type: string
+        }
+        Update: {
+          id?: string
+          last_error?: string | null
+          mode?: string
+          processed_at?: string | null
+          received_at?: string
+          type?: string
         }
         Relationships: []
       }
@@ -473,7 +714,39 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      acquire_membership_checkout: {
+        Args: { p_token: string; p_user_id: string }
+        Returns: boolean
+      }
+      apply_practice_order: {
+        Args: {
+          p_all: boolean
+          p_amount: number
+          p_market_id: string
+          p_mint: string
+          p_order_id: string
+          p_price_sol: number
+          p_price_usd: number
+          p_quote_at: string
+          p_side: string
+          p_symbol: string
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      billing_mode: { Args: Record<PropertyKey, never>; Returns: string }
       ensure_paper_account: { Args: { _uid: string }; Returns: undefined }
+      has_active_membership: { Args: { _uid: string }; Returns: boolean }
+      is_active_member: { Args: Record<PropertyKey, never>; Returns: boolean }
+      legacy_order_allowed: { Args: { _uid: string }; Returns: boolean }
+      market_read_allowed: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
+      members_only_enforced: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
       my_paper_account: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -502,7 +775,15 @@ export type Database = {
         }
         Returns: Json
       }
+      release_membership_checkout: {
+        Args: { p_token: string; p_user_id: string }
+        Returns: undefined
+      }
       reset_paper_account: { Args: Record<PropertyKey, never>; Returns: Json }
+      save_practice_ledger: {
+        Args: { p_account: Json; p_expected_revision: number }
+        Returns: number
+      }
       worker_service_status: {
         Args: Record<PropertyKey, never>
         Returns: {

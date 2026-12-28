@@ -78,6 +78,13 @@
       "when": 1798276193622,
       "tag": "0010_billing_mode_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798498532302,
+      "tag": "0011_noop_apply_pending_membership_migrations",
+      "breakpoints": true
     }
   ]
 }
