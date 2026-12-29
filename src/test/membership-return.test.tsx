@@ -2,19 +2,19 @@ import type { ReactNode } from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ state: "none" as string, mode: "test" as "test" | "live" | null, configured: true, checkout: "success" as string | undefined, refresh: vi.fn(async () => ({})), data: null as object | null }));
+const m = vi.hoisted(() => ({ state: "none" as string, mode: "test" as "test" | "live" | null, configured: true, checkout: "success" as string | undefined, pilot: undefined as string | undefined, refresh: vi.fn(async () => ({})), data: null as object | null }));
 vi.mock("@tanstack/react-router", () => ({
-  createFileRoute: () => (options: object) => ({ options, useSearch: () => (m.checkout ? { checkout: m.checkout } : {}) }),
+  createFileRoute: () => (options: object) => ({ options, useSearch: () => ({ checkout: m.checkout, pilot: m.pilot }) }),
   Link: ({ children, to }: { children: ReactNode; to: string }) => <a href={to}>{children}</a>,
 }));
 vi.mock("@/hooks/use-membership", () => ({ useMembership: () => ({ state: m.state, data: m.data, refresh: m.refresh, retry: vi.fn() }) }));
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: { currency: "gbp", configured: m.configured, mode: m.mode } }) }));
-vi.mock("@/lib/billing.functions", () => ({ getPlan: vi.fn(), startCheckout: vi.fn(), openBillingPortal: vi.fn() }));
+vi.mock("@/lib/billing.functions", () => ({ getPlan: vi.fn(), startCheckout: vi.fn(), startOwnerPilot: vi.fn(), openBillingPortal: vi.fn() }));
 import { Route } from "@/routes/membership";
 const Membership = (Route as unknown as { options: { component: () => ReactNode } }).options.component;
 
-afterEach(() => { cleanup(); m.refresh.mockClear(); m.configured = true; m.mode = "test"; });
+afterEach(() => { cleanup(); m.refresh.mockClear(); m.configured = true; m.mode = "test"; m.pilot = undefined; });
 
 describe("returning from checkout", () => {
   it("does not grant access from a success address alone: the server is asked and the account stays unsubscribed", async () => {
@@ -53,6 +53,12 @@ describe("returning from checkout", () => {
     expect(screen.getByRole("link", { name: "Start practising" })).toHaveAttribute("href", "/");
     expect(screen.getByRole("button", { name: "Manage billing" })).toBeEnabled();
     expect(screen.queryByText(/New memberships aren’t open yet/)).toBeNull();
+  });
+  it("does not show a pilot button on the ordinary app even with a pilot query", () => {
+    m.state = "none"; m.pilot = "1"; m.checkout = undefined; m.configured = false; m.mode = "live";
+    render(<Membership />);
+    expect(screen.queryByRole("button", { name: /Owner pilot/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Subscribe/ })).toBeDisabled();
   });
   it("shows both exact prices and the monthly terms", () => {
     m.state = "signed_out"; m.checkout = undefined; m.data = null;
