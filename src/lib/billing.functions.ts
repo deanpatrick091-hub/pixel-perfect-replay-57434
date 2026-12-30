@@ -77,16 +77,3 @@ export const getWorkerAccess = createServerFn({ method: "POST" })
     const signing = workerSigning(view.mode, process.env);
     return workerAccessFor(context.userId, view, signing?.secret, Date.now(), signing?.audience);
   });
-
-// Temporary owner-only pilot, never published. Verified session, exact preview origin and
-// a server-only hashed account allowlist, with the public checkout hold still closed.
-export const startOwnerPilot = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((d) => ReturnHint.parse(d ?? {}))
-  .handler(async ({ data, context }) => {
-    const verified = await context.supabase.auth.getUser();
-    if (verified.error || verified.data.user?.id !== context.userId || !verified.data.user.email_confirmed_at ||
-        !verified.data.user.email || !data.returnTo || getRequestHeader("origin") !== data.returnTo) return { error: "unavailable" as const };
-    const { createOwnerPilotCheckout } = await import("@/lib/billing/stripe.server");
-    return createOwnerPilotCheckout(context.userId, verified.data.user.email, data.returnTo);
-  });

@@ -6,16 +6,16 @@ import { Check } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useMembership } from "@/hooks/use-membership";
-import { getPlan, openBillingPortal, startCheckout, startOwnerPilot } from "@/lib/billing.functions";
+import { getPlan, openBillingPortal, startCheckout } from "@/lib/billing.functions";
 import { formatPlanPrice, isStripeHostedUrl, PLAN } from "@/lib/billing/core";
 
 const TITLE = "Bondfire Membership | Monthly Paper Trading Access";
 const DESCRIPTION = "Bondfire membership opens the markets, charts, simulated buy and sell, portfolio and P&L cards. £5.00 per month in the UK, $6.00 per month elsewhere.";
 
 export const Route = createFileRoute("/membership")({
-  validateSearch: (search: Record<string, unknown>): { checkout?: "success" | "cancelled" | "portal"; pilot?: "1" } => {
+  validateSearch: (search: Record<string, unknown>): { checkout?: "success" | "cancelled" | "portal" } => {
     const v = search["checkout"];
-    return { ...(v === "success" || v === "cancelled" || v === "portal" ? { checkout: v } : {}), ...(String(search["pilot"]) === "1" ? { pilot: "1" as const } : {}) };
+    return v === "success" || v === "cancelled" || v === "portal" ? { checkout: v } : {};
   },
   head: () => ({
     meta: [
@@ -37,16 +37,13 @@ const MESSAGES = {
 const INCLUDED = ["Live Solana market discovery and charts", "Simulated buy and sell on those markets", "Practice portfolio, positions and fill history", "Shareable P&L cards"];
 
 function Membership() {
-  const { checkout, pilot } = Route.useSearch();
+  const { checkout } = Route.useSearch();
   const membership = useMembership();
   const fetchPlan = useServerFn(getPlan);
   const checkoutFn = useServerFn(startCheckout);
   const portalFn = useServerFn(openBillingPortal);
-  const pilotFn = useServerFn(startOwnerPilot);
   const plan = useQuery({ queryKey: ["membership-plan"], queryFn: () => fetchPlan(), staleTime: 300_000 });
   const [busy, setBusy] = useState(false);
-  const [privatePreview, setPrivatePreview] = useState(false);
-  useEffect(() => { setPrivatePreview(["https://id-preview--05c8e19c-2db3-4f33-896c-0f9126c1b9fe.lovable.app","https://id-preview-1--05c8e19c-2db3-4f33-896c-0f9126c1b9fe.lovable.app"].includes(window.location.origin)); }, []);
   // Stripe's pages refuse to load inside another page, so an embedded preview opens them in a new tab on a click.
   const [link, setLink] = useState<string | null>(null);
   const { state, data, refresh } = membership;
@@ -118,7 +115,6 @@ function Membership() {
                   <Button disabled={busy || !plan.data?.configured} onClick={() => void go(() => checkoutFn({ data: { returnTo: window.location.origin } }))}>
                     Subscribe{currency ? ` · ${formatPlanPrice(currency)} per month` : ""}
                   </Button>}
-                {pilot === "1" && privatePreview && state === "none" && <Button disabled={busy} onClick={() => void go(() => pilotFn({ data: { returnTo: window.location.origin } }))}>Owner pilot · £0 with SLIPZ</Button>}
                 {state === "active" && <Button asChild><Link to="/">Start practising</Link></Button>}
                 <Button variant="secondary" disabled={busy} onClick={() => void recheck()}>Refresh membership</Button>
                 {data?.status && <Button variant="secondary" disabled={busy} onClick={() => void go(() => portalFn({ data: { returnTo: window.location.origin } }))}>Manage billing</Button>}
