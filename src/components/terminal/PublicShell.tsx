@@ -1,42 +1,44 @@
 import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { LogOut } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import { Button } from "@/components/ui/button";
+import { toast } from "sonner";
+import "./PublicShell.css";
 
 const NAV = [
-  { to: "/membership", label: "Membership" },
-  { to: "/getting-started", label: "Getting started" },
+  { to: "/membership", label: "Pricing" },
+  { to: "/getting-started", label: "How it works" },
   { to: "/faq", label: "FAQ" },
 ] as const;
 
-/** Frame for pages anyone may open. It loads no market feed, account or balance. */
+/** Public-only frame. No market feed, account or balance is requested here. */
 export function PublicShell({ children }: { children: ReactNode }) {
   const { user, ready } = useAuth();
+  const signOut = async () => {
+    const { error } = await supabase.auth.signOut();
+    if (error) { toast.error("Couldn't sign out. Try again."); return; }
+    window.location.assign("/");
+  };
   return (
-    <div className="flex h-dvh flex-col">
-      <a href="#bondfire-main" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-background focus:px-4 focus:py-3 focus:text-foreground">Skip to main content</a>
-      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-border bg-sidebar px-2 sm:gap-4 sm:px-3">
-        <Link to="/" aria-label="Bondfire" className="flex items-center gap-1.5 font-semibold tracking-tight">
-          <span className="grid h-5 w-5 place-items-center rounded-sm bg-primary text-[11px] font-bold text-primary-foreground">B</span>
-          <span className="hidden sm:inline">bondfire</span>
+    <div className="bf-public-shell">
+      <a href="#bondfire-main" className="bf-public-skip">Skip to main content</a>
+      <header className="bf-public-header">
+        <Link to="/" aria-label="Bondfire home" className="bf-public-brand">
+          <svg aria-hidden="true" viewBox="0 0 64 64" className="bf-public-mark">
+            <path d="M20 15h13c8 0 13 4.5 13 10.5 0 4.2-2.3 6.4-5.3 7.6C45 34.3 47 37.1 47 41c0 6.2-5.3 10-13 10H20V15zm8 7v8h5c3 0 4.8-1.4 4.8-4.2 0-2.4-1.8-3.8-4.8-3.8h-5zm0 15v7h6c3.2 0 4.9-1.2 4.9-3.5S37 37 34 37z" fill="currentColor" />
+          </svg>
+          <span>bondfire</span>
         </Link>
-        <nav aria-label="Main navigation" className="flex min-w-0 items-center gap-1">
-          {NAV.map((n) => (
-            <Link key={n.to} to={n.to}
-              className="inline-flex h-11 items-center whitespace-nowrap rounded px-1 text-xs text-muted-foreground hover:text-foreground sm:h-auto sm:px-2 sm:py-1 data-[status=active]:bg-surface-2 data-[status=active]:text-foreground">
-              {n.label}
-            </Link>
-          ))}
+        <nav aria-label="Main navigation" className="bf-public-nav">
+          {NAV.map(n => <Link key={n.to} to={n.to}>{n.label}</Link>)}
         </nav>
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          {ready && (user
-            ? <Button size="icon-xs" variant="ghost" aria-label="Sign out" onClick={() => supabase.auth.signOut()}><LogOut /></Button>
-            : <Button asChild size="xs" variant="secondary"><Link to="/auth">Sign in</Link></Button>)}
+        <div className="bf-public-account">
+          {ready && user
+            ? <button type="button" onClick={() => void signOut()}>Sign out</button>
+            : <Link to="/auth">Sign in</Link>}
         </div>
       </header>
-      <main id="bondfire-main" tabIndex={-1} className="min-h-0 flex-1">{children}</main>
+      <main id="bondfire-main" tabIndex={-1} className="bf-public-main">{children}</main>
     </div>
   );
 }

@@ -92,7 +92,7 @@ describe("public home landing", () => {
     vi.stubGlobal("fetch", fetchSpy);
     m.state = state;
     render(<MemberGate landing onLapse={vi.fn()}><App /></MemberGate>);
-    expect(screen.getByRole("heading", { name: /Trade the market\. Train your instinct\./ })).toBeVisible();
+    expect(screen.getByRole("heading", { name: /Master the market\. Before risking real money\./ })).toBeVisible();
     expect(screen.getByText("£5.00")).toBeVisible();
     expect(screen.getByText("$6.00")).toBeVisible();
     expect(screen.getByRole("link", { name: /Get full access|Unlock Bondfire|Manage membership/ })).toHaveAttribute("href", "/membership");
@@ -105,7 +105,7 @@ describe("public home landing", () => {
     vi.stubGlobal("fetch", vi.fn());
     m.state = "signed_out";
     const page = render(<MemberGate landing onLapse={vi.fn()}><App /></MemberGate>);
-    expect(screen.getByRole("heading", { name: /Trade the market/ })).toBeVisible();
+    expect(screen.getByRole("heading", { name: /Master the market/ })).toBeVisible();
     m.state = "active"; a.status = "pending";
     page.rerender(<MemberGate landing onLapse={vi.fn()}><App /></MemberGate>);
     expect(m.mounts).toBe(0);
@@ -113,6 +113,6 @@ describe("public home landing", () => {
     a.status = "ready";
     page.rerender(<MemberGate landing onLapse={vi.fn()}><App /></MemberGate>);
     expect(screen.getByText("Live markets and chart")).toBeVisible();
-    expect(screen.queryByRole("heading", { name: /Trade the market/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Master the market/ })).toBeNull();
   });
 });

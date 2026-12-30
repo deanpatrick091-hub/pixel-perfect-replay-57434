@@ -6,7 +6,7 @@ import { PublicShell } from "./PublicShell";
 import { MembershipLanding } from "./MembershipLanding";
 
 /** A full page load, so a market connection opened while the membership was active cannot stay open. */
-const leave = (state: MembershipState) => window.location.assign(state === "signed_out" ? "/auth" : "/membership");
+const leave = (state: MembershipState) => window.location.assign(state === "signed_out" ? "/" : "/membership");
 
 /**
  * Nothing inside mounts (no app frame, feed, market, chart, portfolio or P&L) until the server

@@ -1,0 +1,39 @@
+/* Public shell only: intentionally does not affect the licensed trading terminal. */
+.bf-public-shell {
+  --background: #000; --foreground: #fff; --surface: #080808; --surface-2: #101010;
+  --card: #101010; --card-foreground: #fff; --popover: #101010; --popover-foreground: #fff;
+  --primary: #ededed; --primary-foreground: #080808; --secondary: #141414;
+  --secondary-foreground: #f5f5f5; --accent: #202020; --accent-foreground: #fff;
+  --muted: #171717; --muted-foreground: #aaa; --border: #292929;
+  --input: #363636; --ring: #c0c0c0; --sidebar: #080808;
+  background: #000; color: #fff; display: flex; flex-direction: column;
+  min-width: 0; height: 100vh; height: 100dvh; font-family: "Space Grotesk", system-ui, sans-serif;
+}
+.bf-public-header {
+  min-height: 64px; flex: 0 0 auto; display: flex; align-items: center;
+  gap: clamp(14px, 3vw, 48px); padding: env(safe-area-inset-top, 0px) max(24px, env(safe-area-inset-right,0px)) 0 max(24px, env(safe-area-inset-left,0px));
+  border-bottom: 1px solid #242424; background: #080808;
+}
+.bf-public-brand { display: inline-flex; gap: 8px; align-items: center; font-weight: 700; letter-spacing: -.05em; font-size: 20px; white-space: nowrap; }
+.bf-public-mark { height: 36px; width: 36px; color: white; filter: drop-shadow(0 0 7px #fff4); }
+.bf-public-nav { display: flex; align-items: center; flex: 1; gap: clamp(10px,2.5vw,28px); min-width: 0; }
+.bf-public-nav a { color: #aaa; display: inline-flex; min-height: 44px; align-items: center; font-size: 13px; white-space: nowrap; }
+.bf-public-nav a:hover, .bf-public-nav a[data-status=active] { color: white; }
+.bf-public-account { margin-left: auto; flex: 0 0 auto; }
+.bf-public-account a, .bf-public-account button { display: inline-flex; align-items: center; min-height: 44px; color: #fff; font-size: 13px; border: 1px solid #333; padding: 0 14px; border-radius: 6px; background: #141414; text-decoration: none; }
+.bf-public-account a:hover, .bf-public-account button:hover { border-color: #aaa; }
+.bf-public-shell :focus-visible { outline: 2px solid #ddd; outline-offset: 3px; }
+.bf-public-main { min-height: 0; flex: 1; overflow: auto; }
+.bf-public-skip { position: absolute; top: 12px; left: 12px; z-index: 100; transform: translateY(-200%); background: #fff; color: #000; padding: 12px; }
+.bf-public-skip:focus { transform: translateY(0); }
+@media(max-width: 560px) {
+  .bf-public-header { gap: 9px; padding-inline: max(12px,env(safe-area-inset-left,0px)); min-height: 62px; }
+  .bf-public-brand { gap: 4px; font-size: 17px; }
+  .bf-public-mark { width: 29px; height: 29px; }
+  .bf-public-nav { gap: 12px; justify-content: flex-end; }
+  .bf-public-nav a { font-size: 12px; }
+  .bf-public-nav a:nth-child(2) { display: none; }
+  .bf-public-account a, .bf-public-account button { padding-inline: 10px; }
+}
+@media(max-width: 350px) { .bf-public-brand span { display: none; } }
+@media(prefers-reduced-motion: reduce) { .bf-public-shell * { scroll-behavior: auto; } }

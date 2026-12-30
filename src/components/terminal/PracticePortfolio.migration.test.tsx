@@ -70,7 +70,10 @@ describe("released practice position across a verified curve migration", () => {
     await waitFor(() => {
       expect(within(positions!).getByRole("link",{name:"CIES"})).toHaveAttribute("href","/m/"+encodeURIComponent(poolId));
       expect(within(positions!).getByText("Current")).toBeInTheDocument();
-    });
+    // The real WebCrypto PDA proof performs many asynchronous digests. On a constrained runner
+    // they can exceed the Testing Library one-second default although the mocked RPC is instant.
+    // Keep every exact-market/quote/ledger assertion and a finite bound.
+    }, { timeout: 3500 });
     expect(within(positions!).getByText("$118.80")).toBeInTheDocument();
     expect(within(positions!).getByText("$18.80")).toBeInTheDocument();
     expect(within(fills!).getByRole("link",{name:"CIES"})).toHaveAttribute("href","/m/"+encodeURIComponent(curveId));
