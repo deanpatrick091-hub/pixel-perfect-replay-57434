@@ -9,13 +9,15 @@ import { PaperBadge } from "@/components/terminal/bits";
 import { utilityHead } from "@/lib/seo";
 
 export const Route = createFileRoute("/auth")({
+  validateSearch: (search: Record<string, unknown>): { mode?: "signup" } => search["mode"] === "signup" ? { mode: "signup" } : {},
   head: () => utilityHead("/auth"),
   component: AuthPage,
 });
 
 function AuthPage() {
   const nav = useNavigate();
-  const [mode, setMode] = useState<"in" | "up">("in");
+  const { mode: initialMode } = Route.useSearch();
+  const [mode, setMode] = useState<"in" | "up">(initialMode === "signup" ? "up" : "in");
   const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);

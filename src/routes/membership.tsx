@@ -111,7 +111,7 @@ function Membership() {
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
             {state === "loading" ? <p role="status" className="text-xs text-muted-foreground">Checking membership…</p>
-              : state === "signed_out" ? <Button asChild><Link to="/auth">Sign in to subscribe</Link></Button>
+              : state === "signed_out" ? <><Button asChild><Link to="/auth" search={{ mode: "signup" }}>Create account to subscribe</Link></Button><Button variant="secondary" asChild><Link to="/auth">Sign in</Link></Button></>
               : state === "error" ? <Button onClick={membership.retry}>Try again</Button>
               : <>
                 {state !== "active" && !(data?.status && ["past_due", "unpaid", "incomplete", "paused"].includes(data.status)) &&

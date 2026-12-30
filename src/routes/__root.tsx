@@ -126,7 +126,8 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
-  const publicPage = useLocation({ select: (l) => isPublicPath(l.pathname) });
+  const pathname = useLocation({ select: (l) => l.pathname });
+  const publicPage = isPublicPath(pathname);
   useEffect(() => {
     const { data } = supabase.auth.onAuthStateChange((event) => {
       if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
@@ -143,7 +144,7 @@ function RootComponent() {
           Only the allowlisted public pages render without a server-confirmed active membership. */}
       {publicPage
         ? <PublicShell><Outlet /></PublicShell>
-        : <MemberGate><AppShell><Outlet /></AppShell></MemberGate>}
+        : <MemberGate landing={pathname === "/"}><AppShell><Outlet /></AppShell></MemberGate>}
       <Toaster theme="dark" position="bottom-right" />
     </QueryClientProvider>
   );

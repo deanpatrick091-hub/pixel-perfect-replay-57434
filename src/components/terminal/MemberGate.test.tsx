@@ -85,3 +85,34 @@ describe("member gate", () => {
     }
   });
 });
+
+describe("public home landing", () => {
+  it.each(["loading", "signed_out", "none", "lapsed", "error"])("shows a designed membership offer and never opens markets while %s", (state) => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    m.state = state;
+    render(<MemberGate landing onLapse={vi.fn()}><App /></MemberGate>);
+    expect(screen.getByRole("heading", { name: /Trade the market\. Train your instinct\./ })).toBeVisible();
+    expect(screen.getByText("£5.00")).toBeVisible();
+    expect(screen.getByText("$6.00")).toBeVisible();
+    expect(screen.getByRole("link", { name: /Get full access|Unlock Bondfire|Manage membership/ })).toHaveAttribute("href", "/membership");
+    expect(screen.queryByText("Live markets and chart")).toBeNull();
+    expect(m.mounts).toBe(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(a.enabled.every(e => e === false)).toBe(true);
+  });
+  it("only replaces the landing with the real terminal after membership and the signed worker pass", () => {
+    vi.stubGlobal("fetch", vi.fn());
+    m.state = "signed_out";
+    const page = render(<MemberGate landing onLapse={vi.fn()}><App /></MemberGate>);
+    expect(screen.getByRole("heading", { name: /Trade the market/ })).toBeVisible();
+    m.state = "active"; a.status = "pending";
+    page.rerender(<MemberGate landing onLapse={vi.fn()}><App /></MemberGate>);
+    expect(m.mounts).toBe(0);
+    expect(screen.queryByText("Live markets and chart")).toBeNull();
+    a.status = "ready";
+    page.rerender(<MemberGate landing onLapse={vi.fn()}><App /></MemberGate>);
+    expect(screen.getByText("Live markets and chart")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /Trade the market/ })).toBeNull();
+  });
+});

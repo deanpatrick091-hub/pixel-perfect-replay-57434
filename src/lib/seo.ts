@@ -15,7 +15,7 @@ type SearchPage = {
 
 export const searchPages = {
   "/": {
-    label: "Discover",
+    label: "Home",
     title: "Bondfire | Solana Meme Coin Paper Trading Simulator",
     description: "Practise Solana meme coin trading with $10,000 in virtual cash. Active Bondfire members can browse live markets, place simulated trades and track P&L.",
     image: "discover",

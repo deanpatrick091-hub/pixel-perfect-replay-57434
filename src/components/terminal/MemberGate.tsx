@@ -3,6 +3,7 @@ import { useMembership, type MembershipState } from "@/hooks/use-membership";
 import { useWorkerAccess } from "@/hooks/use-worker-access";
 import { MembershipPaywall } from "./MembershipPaywall";
 import { PublicShell } from "./PublicShell";
+import { MembershipLanding } from "./MembershipLanding";
 
 /** A full page load, so a market connection opened while the membership was active cannot stay open. */
 const leave = (state: MembershipState) => window.location.assign(state === "signed_out" ? "/auth" : "/membership");
@@ -12,7 +13,7 @@ const leave = (state: MembershipState) => window.location.assign(state === "sign
  * has confirmed that the signed-in account has an active membership. A return from checkout,
  * a query string or anything stored in the browser never counts.
  */
-export function MemberGate({ children, onLapse = leave }: { children: ReactNode; onLapse?: (state: MembershipState) => void }) {
+export function MemberGate({ children, onLapse = leave, landing = false }: { children: ReactNode; onLapse?: (state: MembershipState) => void; landing?: boolean }) {
   const { state, retry } = useMembership();
   const wasActive = useRef(false);
   useEffect(() => {
@@ -26,5 +27,6 @@ export function MemberGate({ children, onLapse = leave }: { children: ReactNode;
   const access = useWorkerAccess(state === "active", retry);
   if (state === "active" && access.status === "ready") return <>{children}</>;
   if (state === "active") return <PublicShell><MembershipPaywall state={access.status === "error" ? "error" : "loading"} onRetry={access.retry} /></PublicShell>;
+  if (landing) return <MembershipLanding state={state} onRetry={retry} />;
   return <PublicShell><MembershipPaywall state={state} onRetry={retry} /></PublicShell>;
 }
