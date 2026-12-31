@@ -9,6 +9,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("@/hooks/use-membership", () => ({ useMembership: () => ({ state: m.state, data: m.data, refresh: m.refresh, retry: vi.fn() }) }));
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
+vi.mock("@/lib/owner-email-probe.functions", () => ({ ownerEmailProbe: vi.fn(async () => "unavailable") }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({ data: { currency: "gbp", configured: m.configured, mode: m.mode } }) }));
 vi.mock("@/lib/billing.functions", () => ({ getPlan: vi.fn(), startCheckout: vi.fn(), openBillingPortal: vi.fn() }));
 import { Route } from "@/routes/membership";
