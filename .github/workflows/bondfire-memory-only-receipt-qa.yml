@@ -1,0 +1,58 @@
+name: Bondfire memory-only Stripe receipt QA
+on:
+  push:
+    branches: [bondfire-membership-qa]
+permissions:
+  contents: read
+jobs:
+  isolated-stripe-open-session:
+    if: >-
+      github.repository == 'deanpatrick091-hub/pixel-perfect-replay-57434' &&
+      github.ref == 'refs/heads/bondfire-membership-qa' &&
+      github.event_name == 'push' &&
+      github.event.head_commit.message == 'Run isolated Bondfire memory-only receipt QA'
+    environment: bondfire-membership-qa
+    concurrency:
+      group: bondfire-membership-qa-isolated-project
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BONDFIRE_QA_EXPECTED_SHA: ${{ vars.BONDFIRE_QA_EXPECTED_SHA }}
+    steps:
+      - name: Verify exact authorized revision without credentials
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = deanpatrick091-hub/pixel-perfect-replay-57434
+          test "$GITHUB_REF" = refs/heads/bondfire-membership-qa
+          test -n "$BONDFIRE_QA_EXPECTED_SHA"
+          test "$GITHUB_SHA" = "$BONDFIRE_QA_EXPECTED_SHA"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify fixture and dependencies before accessing test key
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          npx --yes bun@1.3.14 install --frozen-lockfile
+          ./node_modules/.bin/tsc --noEmit
+          ./node_modules/.bin/vitest run src/lib/billing/qa-only-receipts/stripe-open-checkout.qa.test.ts
+      - name: Actual sandbox open-session proof, no database or email credentials
+        env:
+          RUN_PRIVATE_BONDFIRE_CHECKOUT_QA: '1'
+          STRIPE_TEST_SECRET_KEY: ${{ secrets.BONDFIRE_QA_STRIPE_TEST_KEY }}
+        run: |
+          set -eu
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          rc=0
+          ./node_modules/.bin/vitest run src/lib/billing/qa-only-receipts/stripe-open-checkout.qa.test.ts --reporter=json --outputFile="$tmp/report.json" >"$tmp/raw.log" 2>&1 || rc=$?
+          python3 - "$tmp/report.json" "$rc" <<'PY'
+          import json,sys,pathlib
+          p=pathlib.Path(sys.argv[1]); assert p.is_file(),'QA summary missing; raw log withheld'
+          r=json.loads(p.read_text()); n=r.get('numPassedTests',0); fail=r.get('numFailedTests',0); skip=r.get('numPendingTests',0)
+          print(f'Memory-only and actual Stripe sandbox: {n} passed, {fail} failed, {skip} skipped. Raw API results withheld.')
+          assert n==2 and fail==0 and skip==0 and int(sys.argv[2])==0,'QA incomplete; inspect synthetic cleanup before retry'
+          PY
