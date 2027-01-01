@@ -1,5 +1,4 @@
 import type { ComponentType } from 'react'
-import { ownerProbeTemplate } from './owner-probe'
 
 export interface TemplateEntry {
   component: ComponentType<any>
@@ -19,7 +18,6 @@ export interface TemplateEntry {
  *   // then add to TEMPLATES: 'welcome': welcomeTemplate
  */
 export const TEMPLATES: Record<string, TemplateEntry> = {
-  "owner-delivery-probe": ownerProbeTemplate,
   // Add templates here as they are created, e.g.:
   // 'welcome': welcomeTemplate,
 }

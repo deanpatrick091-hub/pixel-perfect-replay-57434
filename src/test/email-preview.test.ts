@@ -29,9 +29,9 @@ it("rejects unauthenticated and incorrectly authenticated callers", async () => 
   expect((await preview("Bearer incorrect-test-token")).status).toBe(401);
 });
 
-it("returns only the temporary registered preview metadata to an authorized caller without sending mail", async () => {
+it("returns the empty registry only to an authorized caller without sending mail", async () => {
   vi.stubEnv("LOVABLE_API_KEY", "email-preview-test-only");
   const response = await preview("Bearer email-preview-test-only");
   expect(response.status).toBe(200);
-  expect(await response.json()).toEqual({ templates: [{ displayName: "Temporary Bondfire owner delivery probe", html: "", status: "preview_data_required", subject: "", templateName: "owner-delivery-probe" }] });
+  expect(await response.json()).toEqual({ templates: [] });
 });
