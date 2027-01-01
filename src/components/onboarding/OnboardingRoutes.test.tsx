@@ -35,6 +35,7 @@ vi.mock("@tanstack/react-query", () => ({
   useQuery: () => ({ ...m.plan, refetch: m.planRefetch }),
 }));
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
+vi.mock("@/lib/owner-email-probe.functions", () => ({ ownerEmailProbe: vi.fn(async () => "unavailable"), ownerEmailProbeDiagnostics: vi.fn(async () => null) }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { auth: m.auth } }));
 vi.mock("@/integrations/lovable/index", () => ({ lovable: { auth: { signInWithOAuth: m.google } } }));
 vi.mock("@/hooks/use-membership", () => ({

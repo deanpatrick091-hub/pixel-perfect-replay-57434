@@ -6,6 +6,7 @@ import { ArrowRight, Check } from "lucide-react";
 import { toast } from "sonner";
 import { OnboardingBrand, OnboardingFrame, OnboardingPolicies } from "@/components/onboarding/OnboardingFrame";
 import { useMembership } from "@/hooks/use-membership";
+import { ownerEmailProbe, ownerEmailProbeDiagnostics } from "@/lib/owner-email-probe.functions";
 import { getPlan, openBillingPortal, startCheckout } from "@/lib/billing.functions";
 import { BLOCKS_NEW_CHECKOUT, CANONICAL_ORIGIN, formatPlanPrice, isStripeHostedUrl, PLAN } from "@/lib/billing/core";
 
@@ -48,7 +49,29 @@ function Membership() {
   // Stripe's pages refuse to load inside another page, so an embedded preview opens them in a new tab on a click.
   const [link, setLink] = useState<string | null>(null);
   const { state, data, refresh } = membership;
+  const probe = useServerFn(ownerEmailProbe);
+  const [probeStatus, setProbeStatus] = useState<string>("unavailable");
+  const [probeBusy, setProbeBusy] = useState(false);
+  const diagnose = useServerFn(ownerEmailProbeDiagnostics);
+  const [probeDiagnostics, setProbeDiagnostics] = useState<Awaited<ReturnType<typeof diagnose>>>(null);
   const signedIn = state !== "signed_out" && state !== "loading";
+
+  // No send happens on mount; the authenticated availability check is limited to this preview.
+  useEffect(() => {
+    if (!signedIn || window.location.origin !== "https://id-preview--05c8e19c-2db3-4f33-896c-0f9126c1b9fe.lovable.app") return;
+    let cancelled = false;
+    void diagnose().then(result => { if (!cancelled) setProbeDiagnostics(result); }).catch(() => {});
+    void probe({ data: { action: "check" } }).then(result => { if (!cancelled) setProbeStatus(result); }).catch(() => {});
+    return () => { cancelled = true; setProbeStatus("unavailable"); setProbeDiagnostics(null); };
+  }, [signedIn, probe, diagnose]);
+  async function confirmProbe() {
+    if (probeBusy || probeStatus !== "ready") return;
+    setProbeBusy(true);
+    setProbeStatus("attempted");
+    try { setProbeStatus(await probe({ data: { action: "confirm-one-owner-test-email" } })); }
+    catch { setProbeStatus("attempted"); }
+    finally { setProbeBusy(false); }
+  }
 
   // Returning from Stripe proves nothing by itself: access only follows the server's own check with Stripe.
   useEffect(() => {
@@ -144,6 +167,15 @@ function Membership() {
         {state !== "active" && plan.data && !plan.data.configured && <p className="bf-onboarding-status bf-onboarding-status--bottom" role="status">{plan.data.mode === "live" ? MESSAGES.sales_held : MESSAGES.not_configured}</p>}
         {state === "lapsed" && <p className="bf-onboarding-status bf-onboarding-status--bottom">Membership not active{data?.status ? " (" + data.status.replace(/_/g, " ") + ")" : ""}. Access resumes after Stripe confirms an active subscription.</p>}
         <p className="bf-onboarding-disclosure">Practice balances, positions and fills stay saved to your account if a subscription lapses. Earlier browser-only practice history is not copied into your account.</p>
+        {signedIn && probeDiagnostics && <section aria-label="Private owner email diagnostics">
+          <p>Private read-only email QA · no send</p>
+          <ul>{Object.entries(probeDiagnostics).map(([key, ok]) => <li key={key}>{key}: {ok ? "pass" : "fail"}</li>)}</ul>
+        </section>}
+        {signedIn && probeStatus !== "unavailable" && <section aria-label="Private owner email delivery test">
+          <p>TEST — one email to the verified owner account. No subscription or charge.</p>
+          {probeStatus === "ready" ? <button type="button" className={secondary} disabled={probeBusy} onClick={() => void confirmProbe()}>Confirm and send one test email</button> :
+            <p role="status">{probeStatus === "accepted" ? "Email accepted by the delivery service. Verify receipt in the inbox." : "Test attempted. Do not retry; verify delivery status first."}</p>}
+        </section>}
         <OnboardingPolicies />
       </section>
       <div className="bf-onboarding-detail">
